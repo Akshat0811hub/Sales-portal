@@ -7,3 +7,4 @@ data/
 .gradle/
 build/
 test-results/
+.env.local
