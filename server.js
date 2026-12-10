@@ -245,7 +245,7 @@ const handler = async (req, res) => {
     res.end(JSON.stringify(data));
   };
   try {
-    const route = new URL(req.url, "http://localhost").pathname;
+    const u = new URL(req.url, "http://localhost"); const p = u.searchParams.get("p"); const route = p !== null ? "/api/" + p.replace(/^\/+/, "") : u.pathname;
     if (!route.startsWith("/api/")) {
       const files = {
         "/": "index.html",
@@ -608,3 +608,4 @@ if (require.main === module)
     console.log("Orbit Sales: http://localhost:" + (process.env.PORT || 3100)),
   );
 module.exports = Object.assign(handler, { server, handler, read, save, hash, DIR });
+
