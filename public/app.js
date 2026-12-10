@@ -185,7 +185,7 @@ function filtered() {
   );
 }
 function leadsView() {
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search name, company, email or phone…" aria-label="Search leads" value="${esc(query)}"><select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select>${state.user.role === "admin" ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select></div><section class="panel" id="lead-table">${table(filtered())}</section>`;
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search name, company, email or phone…" aria-label="Search leads" value="${esc(query)}"><select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select>${state.user.role === "admin" ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select></div><section class="panel" id="lead-table">${table(filtered())}</section>`;
 }
 function table(leads) {
   if (!leads.length)
@@ -193,7 +193,7 @@ function table(leads) {
       "No leads here yet",
       "Add a new lead or adjust your filters to get started.",
     );
-  return `<div class="tablewrap"><table><thead><tr><th>Lead / company</th><th>Stage</th><th>Value</th><th>Owner</th><th>Next follow-up</th><th>Priority</th></tr></thead><tbody>${leads.map((l) => `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || "Individual lead")}</div></div></div></td><td><span class="pill ${l.stage}">${l.stage}</span></td><td>${money(l.value)}</td><td>${esc(owner(l.ownerId))}</td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="tablewrap"><table><thead><tr><th>Lead / company</th><th>Stage</th><th>Value</th><th>Owner</th><th>Next follow-up</th><th>Priority</th><th>Actions</th></tr></thead><tbody>${leads.map((l) => `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || "Individual lead")}</div></div></div></td><td><span class="pill ${l.stage}">${l.stage}</span></td><td>${money(l.value)}</td><td>${esc(owner(l.ownerId))}</td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td><td><button data-lead="${l.id}">${can("editLeads") ? "Edit candidate" : "View candidate"}</button></td></tr>`).join("")}</tbody></table></div>`;
 }
 function pipeline() {
   return `<div class="board">${state.stages
@@ -218,15 +218,24 @@ function followups() {
     )
     .join("")}</div>`;
 }
+const can = (key) =>
+  state.user.role === "admin" || state.user.permissions?.[key] !== false;
 function team() {
   return `<div class="teamgrid">${state.users
     .map((u) => {
       const leads = active().filter((l) => l.ownerId === u.id);
-      return `<article class="panel teamcard"><div class="avatar">${initials(u.name)}</div><h2>${esc(u.name)}</h2><p>${esc(u.email)}</p><span class="pill">${u.role} · ${u.active ? "Active" : "Inactive"}</span><div class="stats"><span><strong>${leads.length}</strong><br><span class="sub small">Assigned leads</span></span><span><strong>${money(leads.filter((l) => l.stage === "Won").reduce((s, l) => s + l.value, 0))}</strong><br><span class="sub small">Won revenue</span></span></div>${u.id !== state.user.id ? `<button data-user="${u.id}">${u.active ? "Deactivate" : "Activate"} access</button>` : ""}</article>`;
+      return `<article class="panel teamcard"><div class="avatar">${initials(u.name)}</div><h2>${esc(u.name)}</h2><p>${esc(u.email)}</p><span class="pill">${u.role} · ${u.active ? "Active" : "Inactive"}</span><div class="stats"><span><strong>${leads.length}</strong><br><span class="sub small">Assigned leads</span></span><span><strong>${money(leads.filter((l) => l.stage === "Won").reduce((s, l) => s + l.value, 0))}</strong><br><span class="sub small">Won revenue</span></span></div><div class="actions"><button data-edit-user="${u.id}">Edit account & access</button>${u.id !== state.user.id ? `<button data-user="${u.id}">${u.active ? "Deactivate" : "Activate"} access</button>` : ""}</div></article>`;
     })
     .join("")}</div>`;
 }
 function bind() {
+  if (!can("createLeads"))
+    app.querySelectorAll('[data-action="new"]').forEach((b) => {
+      b.disabled = true;
+      b.title = "Lead creation disabled by administrator";
+    });
+  if (!can("editLeads"))
+    app.querySelectorAll("[data-stage]").forEach((b) => (b.disabled = true));
   app.onclick = async (e) => {
     const el = e.target.closest("button");
     if (!el) return;
@@ -235,6 +244,7 @@ function bind() {
         page = el.dataset.page;
         render();
       } else if (el.dataset.lead) openLead(el.dataset.lead);
+      else if (el.dataset.editUser) openUser(el.dataset.editUser);
       else if (el.dataset.user) {
         const u = state.users.find((u) => u.id === el.dataset.user);
         await api("/users/" + u.id, "PATCH", { active: !u.active });
@@ -323,7 +333,7 @@ function openLead(id) {
     `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="lead-form"><div class="formgrid">${field("Candidate / lead name *", "name", l.name)}${field("Company", "company", l.company)}${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${field("Deal value (INR)", "value", l.value, "number")}${field("Source", "source", l.source)}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${
       state.user.role === "admin"
         ? `<label class="field">Owner<select name="ownerId">${state.users
-            .filter((u) => u.active)
+            .filter((u) => u.active || u.id === l.ownerId)
             .map(
               (u) =>
                 `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
@@ -332,6 +342,19 @@ function openLead(id) {
         : ""
     }${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Next action", "nextAction", l.nextAction, "text", true)}<label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
+  if (id && !can("editLeads"))
+    modal
+      .querySelectorAll(
+        "#lead-form input, #lead-form select, #lead-form textarea, #lead-form button.primary",
+      )
+      .forEach((el) => (el.disabled = true));
+  if (!can("archiveLeads") && $("#archive")) $("#archive").disabled = true;
+  if (!can("logActivities"))
+    modal
+      .querySelectorAll(
+        "#activity-form input, #activity-form select, #activity-form button",
+      )
+      .forEach((el) => (el.disabled = true));
   $("#lead-form").onsubmit = async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button.primary");
@@ -383,19 +406,80 @@ function openLead(id) {
       }
     };
 }
-function openUser() {
+function openUser(id) {
+  const u = state.users.find((u) => u.id === id) || {
+    name: "",
+    email: "",
+    role: "sales",
+    active: true,
+    permissions: {
+      createLeads: true,
+      editLeads: true,
+      archiveLeads: true,
+      logActivities: true,
+    },
+  };
+  const labels = {
+    createLeads: "Create candidates / leads",
+    editLeads: "Edit candidate details, stages and follow-ups",
+    archiveLeads: "Archive and restore candidates",
+    logActivities: "Log calls, notes and complete follow-ups",
+  };
   show(
-    `<div class="modalhead"><h2>Invite someone into the workspace</h2><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="user-form"><div class="formgrid">${field("Full name", "name")}${field("Work email", "email", "", "email")}${field("Password (at least 12 characters)", "password", "", "password")}<label class="field">Access role<select name="role">${options(["sales", "admin"], "sales")}</select></label></div><p class="sub">Share these credentials directly with your teammate. No invitation email is sent.</p><p class="error" id="form-error"></p><div class="modalfoot"><button class="primary">Create account →</button></div></form></div>`,
+    `<div class="modalhead"><div><div class="eyebrow">ADMIN CONTROL</div><h2>${id ? "Edit account & access" : "Add teammate"}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="user-form"><div class="formgrid">${field("Full name", "name", u.name)}${field("Work email", "email", u.email, "email")}<label class="field">Access role<select name="role" ${u.id === state.user.id ? "disabled" : ""}>${options(["sales", "admin"], u.role)}</select></label><label class="field">Account status<select name="active" ${u.id === state.user.id ? "disabled" : ""}><option value="true" ${u.active ? "selected" : ""}>Active</option><option value="false" ${!u.active ? "selected" : ""}>Inactive</option></select></label></div><div class="sectiongap"><h2>Sales account permissions</h2><p class="sub">Sales accounts see their assigned candidates. Administrators always have full access across the workspace.</p><div class="permission-list">${Object.entries(
+      labels,
+    )
+      .map(
+        ([key, label]) =>
+          `<label><input type="checkbox" name="perm_${key}" ${u.permissions?.[key] !== false ? "checked" : ""}> ${label}</label>`,
+      )
+      .join(
+        "",
+      )}</div></div><div class="sectiongap"><h2>${id ? "Reset password" : "Set password"}</h2><p class="sub">${id ? "Leave blank to keep the current password. A reset signs this user out on every device." : "Use 12–200 characters. Share the password directly with your teammate."}</p><div class="formgrid"><label class="field">New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" ${id ? "" : "required"}></label><label class="field">Confirm password<input name="confirmPassword" type="password" autocomplete="new-password" ${id ? "" : "required"}></label></div>${id ? '<label class="permission-row"><input type="checkbox" name="revokeSessions"> Sign out all sessions</label>' : ""}</div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span class="sub small">Account changes are recorded in the audit history.</span><button class="primary">${id ? "Save account changes" : "Create account"} →</button></div></form></div>`,
   );
+  const roleSelect = modal.querySelector('[name="role"]');
+  const syncPermissions = () =>
+    modal
+      .querySelectorAll('[name^="perm_"]')
+      .forEach((el) => (el.disabled = roleSelect.value === "admin"));
+  roleSelect.onchange = syncPermissions;
+  syncPermissions();
   $("#user-form").onsubmit = async (e) => {
     e.preventDefault();
-    const button = e.target.querySelector("button");
+    const button = e.target.querySelector("button.primary");
     button.disabled = true;
     try {
-      await api("/users", "POST", Object.fromEntries(new FormData(e.target)));
+      const form = new FormData(e.target);
+      const password = form.get("password");
+      if (password !== form.get("confirmPassword"))
+        throw new Error("Passwords do not match");
+      const data = {
+        name: form.get("name"),
+        email: form.get("email"),
+        role: roleSelect.value,
+        active: u.id === state.user.id ? true : form.get("active") === "true",
+      };
+      if (data.role === "sales")
+        data.permissions = Object.fromEntries(
+          Object.keys(labels).map((key) => [
+            key,
+            form.get("perm_" + key) === "on",
+          ]),
+        );
+      if (password) data.password = password;
+      if (id) data.revokeSessions = form.get("revokeSessions") === "on";
+      const result = await api(
+        id ? "/users/" + id : "/users",
+        id ? "PATCH" : "POST",
+        data,
+      );
       modal.close();
+      if (result.signInRequired) {
+        login("Your account was updated. Please sign in again.");
+        return;
+      }
       await refresh();
-      toast("Teammate added");
+      toast(id ? "Account and access updated" : "Teammate added");
     } catch (err) {
       $("#form-error").textContent = err.message;
     } finally {

@@ -910,3 +910,31 @@ progress::-moz-progress-bar {
   background: #8da86b;
   border-radius: 8px;
 }
+
+.permission-list {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafbf7;
+  font-size: 13px;
+}
+.permission-list label,
+.permission-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.permission-row {
+  margin-top: 18px;
+  font-size: 13px;
+}
+input[type="checkbox"] {
+  accent-color: var(--green);
+  width: 16px;
+  height: 16px;
+}
+.teamcard .actions {
+  flex-wrap: wrap;
+}

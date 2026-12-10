@@ -16,6 +16,37 @@ const stages = [
 ];
 const sessions = new Map(),
   attempts = new Map();
+const defaultPermissions = {
+  createLeads: true,
+  editLeads: true,
+  archiveLeads: true,
+  logActivities: true,
+};
+const permissionsFor = (u) =>
+  u.role === "admin"
+    ? { ...defaultPermissions }
+    : { ...defaultPermissions, ...u.permissions };
+function requirePermission(user, key) {
+  if (!permissionsFor(user)[key])
+    fail(403, "Your administrator has disabled this action");
+}
+function validatePermissions(value) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.entries(value).some(
+      ([key, enabled]) =>
+        !Object.hasOwn(defaultPermissions, key) || typeof enabled !== "boolean",
+    )
+  )
+    fail(400, "Invalid access permissions");
+  return value;
+}
+function revokeSessions(id) {
+  for (const [key, session] of sessions)
+    if (session.id === id) sessions.delete(key);
+}
 function read() {
   return fs.existsSync(FILE)
     ? JSON.parse(fs.readFileSync(FILE, "utf8"))
@@ -44,6 +75,7 @@ const clean = (u) => ({
   email: u.email,
   role: u.role,
   active: u.active,
+  permissions: permissionsFor(u),
 });
 const fail = (status, message) => {
   throw Object.assign(new Error(message), { status });
@@ -107,7 +139,13 @@ function leadFields(input, existing, db, user) {
     fail(400, "Invalid deal value");
   if (user.role !== "admin" && out.ownerId !== user.id)
     fail(403, "Only administrators can reassign leads");
-  if (!db.users.some((u) => u.id === out.ownerId && u.active))
+  if (
+    !db.users.some(
+      (u) =>
+        u.id === out.ownerId &&
+        (u.active || (existing.id && existing.ownerId === out.ownerId)),
+    )
+  )
     fail(400, "Choose an active owner");
   return out;
 }
@@ -156,6 +194,8 @@ const server = http.createServer(async (req, res) => {
     const payload = ["POST", "PATCH", "PUT"].includes(req.method)
       ? await body(req)
       : {};
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      fail(400, "Expected a JSON object");
     const db = read();
     if (route === "/api/health")
       return reply(200, { status: "ok", setupRequired: !db.users.length });
@@ -173,7 +213,12 @@ const server = http.createServer(async (req, res) => {
         user = db.users.find(
           (u) => u.email === text(b.email).toLowerCase() && u.active,
         );
-      if (!user || !verify(text(b.password, 200), user.passwordHash))
+      if (
+        !user ||
+        typeof b.password !== "string" ||
+        b.password.length > 200 ||
+        !verify(b.password, user.passwordHash)
+      )
         fail(401, "Email or password is incorrect");
       attempts.delete(ip);
       const token = crypto.randomBytes(32).toString("hex");
@@ -217,7 +262,8 @@ const server = http.createServer(async (req, res) => {
       };
       const visible = (name) =>
         user.role === "admin" ||
-        String(name).toLowerCase() === user.name.toLowerCase();
+        String(name).toLowerCase() ===
+          (user.legacyOwnerName ?? user.name).toLowerCase();
       return reply(200, {
         calls: legacy("call_logs")
           .filter((c) => visible(c.recruiterName))
@@ -272,32 +318,112 @@ const server = http.createServer(async (req, res) => {
       if (db.users.some((u) => u.email === email))
         fail(409, "Email already exists");
       if (!["admin", "sales"].includes(b.role)) fail(400, "Invalid role");
+      if (b.active !== undefined && typeof b.active !== "boolean")
+        fail(400, "Active must be a boolean");
       db.users.push({
         id: crypto.randomUUID(),
         name: text(b.name),
         email,
         role: b.role,
-        active: true,
+        active: b.active ?? true,
+        legacyOwnerName: "",
         passwordHash: hash(b.password),
+        permissions:
+          b.permissions === undefined
+            ? { ...defaultPermissions }
+            : validatePermissions(b.permissions),
       });
       audit(db, user, "Added team member " + text(b.name));
       save(db);
       return reply(201, { ok: true });
     }
-    if (route.startsWith("/api/users/") && req.method === "PATCH") {
+    if (/^\/api\/users\/[^/]+$/.test(route) && req.method === "PATCH") {
       if (user.role !== "admin") fail(403, "Administrator access required");
       const target = db.users.find((u) => u.id === route.split("/")[3]);
       if (!target) fail(404, "User not found");
       const b = payload;
-      if (target.id === user.id)
-        fail(400, "You cannot deactivate your own account");
-      if (typeof b.active !== "boolean") fail(400, "Active must be a boolean");
-      target.active = b.active;
-      audit(db, user, (b.active ? "Activated " : "Deactivated ") + target.name);
+      const next = { ...target };
+      if (b.name !== undefined) {
+        next.name = text(b.name);
+        if (!next.name) fail(400, "Name is required");
+        next.legacyOwnerName = target.legacyOwnerName ?? target.name;
+      }
+      if (b.email !== undefined) {
+        next.email = text(b.email).toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.email))
+          fail(400, "Invalid email");
+        if (db.users.some((u) => u.id !== target.id && u.email === next.email))
+          fail(409, "Email already exists");
+      }
+      if (b.role !== undefined) {
+        if (!["admin", "sales"].includes(b.role)) fail(400, "Invalid role");
+        next.role = b.role;
+      }
+      if (b.active !== undefined) {
+        if (typeof b.active !== "boolean")
+          fail(400, "Active must be a boolean");
+        next.active = b.active;
+      }
+      if (target.id === user.id && (!next.active || next.role !== "admin"))
+        fail(
+          400,
+          "You cannot deactivate or demote your own administrator account",
+        );
+      if (b.permissions !== undefined)
+        next.permissions = {
+          ...defaultPermissions,
+          ...target.permissions,
+          ...validatePermissions(b.permissions),
+        };
+      if (b.password !== undefined) {
+        if (
+          typeof b.password !== "string" ||
+          b.password.length < 12 ||
+          b.password.length > 200
+        )
+          fail(400, "Password must be 12–200 characters");
+        next.passwordHash = hash(b.password);
+      }
+      if (
+        b.revokeSessions !== undefined &&
+        typeof b.revokeSessions !== "boolean"
+      )
+        fail(400, "Invalid session action");
+      const changed = Object.keys(next).filter(
+        (k) => JSON.stringify(next[k]) !== JSON.stringify(target[k]),
+      );
+      if (!changed.length && !b.revokeSessions)
+        fail(400, "No account changes supplied");
+      const revoke =
+        b.revokeSessions ||
+        changed.some((k) =>
+          ["passwordHash", "role", "active", "permissions", "email"].includes(
+            k,
+          ),
+        );
+      Object.assign(target, next);
+      audit(
+        db,
+        user,
+        "Updated account " +
+          target.name +
+          ": " +
+          changed
+            .filter((k) => k !== "legacyOwnerName")
+            .map((k) => (k === "passwordHash" ? "password reset" : k))
+            .concat(b.revokeSessions ? ["signed out all sessions"] : [])
+            .join(", "),
+      );
       save(db);
-      return reply(200, { ok: true });
+      if (revoke) revokeSessions(target.id);
+      return reply(200, {
+        ok: true,
+        user: clean(target),
+        signInRequired: Boolean(revoke && target.id === user.id),
+      });
     }
     if (route === "/api/leads" && req.method === "POST") {
+      requirePermission(user, "createLeads");
       const b = payload,
         lead = leadFields(
           b,
@@ -336,6 +462,7 @@ const server = http.createServer(async (req, res) => {
       if (user.role !== "admin" && lead.ownerId !== user.id)
         fail(403, "This lead belongs to another owner");
       if (route.endsWith("/activities") && req.method === "POST") {
+        requirePermission(user, "logActivities");
         const b = payload;
         if (
           !["note", "call", "email", "meeting", "follow-up"].includes(b.type) ||
@@ -353,6 +480,13 @@ const server = http.createServer(async (req, res) => {
         audit(db, user, "Logged " + b.type + " on " + lead.name, id);
       } else if (req.method === "PATCH") {
         const b = payload;
+        if (Object.keys(b).some((k) => !["updatedAt", "archived"].includes(k)))
+          requirePermission(user, "editLeads");
+        if (b.archived !== undefined) {
+          requirePermission(user, "archiveLeads");
+          if (typeof b.archived !== "boolean")
+            fail(400, "Archived must be a boolean");
+        }
         if (b.updatedAt !== lead.updatedAt)
           fail(409, "This lead changed. Refresh and try again.");
         const previous = { ...lead };

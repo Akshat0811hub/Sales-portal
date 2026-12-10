@@ -28,7 +28,13 @@ Set `CRM_ADMIN_EMAIL` and `CRM_ADMIN_PASSWORD` (minimum 12 characters), optional
 
 For an existing legacy dataset, copy it to `data/sales`, run `node scripts/migrate-accounts.js` only in a fresh workspace, then `npm run import:legacy`. Import is repeatable without duplicate legacy IDs and backs up the destination database before importing. Owner names are matched to migrated accounts; unmatched leads go to the administrator for review. Original records remain intact in `data/sales`.
 
-## Data and operations
+## Administrator controls
+
+Open **Team → Edit account & access** to edit a user's name/email, change the admin/sales role, activate or deactivate access, reset a password, or sign out all their sessions. Leave the password blank to keep it. Password resets require 12–200 characters and confirmation. Passwords are never returned by the account APIs or written into the audit trail. Your own administrator account cannot be deactivated or demoted through this screen.
+
+Sales permissions separately control lead creation, candidate editing, archive/restore, and activity logging/follow-up completion. These restrictions are enforced by the server. Administrators retain full access, including editing and reassigning all candidates, even when the current owner is inactive. Account access changes revoke existing sessions. Renaming an account preserves its imported call/message ownership.
+
+## Storage
 
 `data/crm/database.json` holds CRM records and password hashes. Writes use a temporary file and atomic rename. Run one Node process against a data directory; this file store is not designed for multiple replicas or ephemeral serverless hosting. Back up the entire private `data` directory, including legacy recordings, to durable storage. Server sessions last 12 hours and are invalidated on restart. Binding defaults to loopback; use an HTTPS reverse proxy for external hosting.
 
