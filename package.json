@@ -1,1 +1,14 @@
-{"name":"orbit-sales-crm","version":"2.0.0","private":true,"scripts":{"start":"node server.js","test":"node --test test/*.test.js","setup":"node scripts/setup.js","import:legacy":"node scripts/import-legacy.js"},"engines":{"node":">=22"}}
+{
+  "name": "orbit-sales-crm",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "setup": "node scripts/setup.js",
+    "import:legacy": "node scripts/import-legacy.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
