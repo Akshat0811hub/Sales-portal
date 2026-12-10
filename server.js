@@ -1,0 +1,90 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const DIR = process.env.CRM_DATA_DIR || path.join(__dirname, 'data', 'crm');
+fs.mkdirSync(DIR, {recursive:true});
+const FILE = path.join(DIR,'database.json');
+const stages = ['New','Contacted','Qualified','Proposal','Negotiation','Won','Lost'];
+const sessions = new Map(), attempts = new Map();
+function read(){return fs.existsSync(FILE)?JSON.parse(fs.readFileSync(FILE,'utf8')):{users:[],leads:[],audit:[]};}
+function save(db){fs.writeFileSync(FILE+'.tmp',JSON.stringify(db,null,2));fs.renameSync(FILE+'.tmp',FILE);}
+function hash(password,salt=crypto.randomBytes(16).toString('hex')){return salt+':'+crypto.scryptSync(password,salt,64).toString('hex');}
+function verify(password,stored){const [salt,key]=String(stored).split(':');return !!key && crypto.timingSafeEqual(Buffer.from(hash(password,salt).split(':')[1],'hex'),Buffer.from(key,'hex'));}
+const clean=u=>({id:u.id,name:u.name,email:u.email,role:u.role,active:u.active});
+const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
+const text=(v,max=200)=>String(v??'').trim().slice(0,max);
+const stamp=()=>new Date().toISOString();
+function audit(db,user,action,leadId){db.audit.unshift({id:crypto.randomUUID(),actor:user.name,action,leadId,time:stamp()});}
+async function body(req){let data='';for await(const chunk of req){data+=chunk;if(Buffer.byteLength(data)>262144)fail(413,'Request too large');}try{return JSON.parse(data||'{}');}catch{fail(400,'Invalid JSON');}}
+function leadFields(input,existing,db,user){
+ const out={...existing};
+ for(const key of ['name','company','phone','email','source','priority','stage','ownerId','nextAction','followUpAt','notes'])if(input[key]!==undefined)out[key]=text(input[key],key==='notes'?5000:300);
+ if(!out.name)fail(400,'Lead name is required');
+ if(!stages.includes(out.stage))fail(400,'Invalid pipeline stage');
+ if(!['Low','Medium','High'].includes(out.priority))fail(400,'Invalid priority');
+ if(out.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email))fail(400,'Invalid email');
+ if(out.followUpAt){if(!Number.isFinite(Date.parse(out.followUpAt)))fail(400,'Invalid follow-up date');out.followUpAt=new Date(out.followUpAt).toISOString();}
+ if(input.value!==undefined)out.value=Number(input.value);
+ if(!Number.isFinite(out.value)||out.value<0||out.value>1e12)fail(400,'Invalid deal value');
+ if(user.role!=='admin'&&out.ownerId!==user.id)fail(403,'Only administrators can reassign leads');
+ if(!db.users.some(u=>u.id===out.ownerId&&u.active))fail(400,'Choose an active owner');
+ return out;
+}
+const server=http.createServer(async(req,res)=>{
+ const reply=(status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(data));};
+ try{
+  const route=new URL(req.url,'http://localhost').pathname;
+  if(!route.startsWith('/api/')){
+   const files={'/':'index.html','/sales':'index.html','/admin':'index.html','/app.js':'app.js','/style.css':'style.css'};
+   if(!files[route]||req.method!=='GET')return reply(404,{error:'Not found'});
+   res.writeHead(200,{'Content-Type':route.endsWith('.js')?'text/javascript':route.endsWith('.css')?'text/css':'text/html','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});
+   return res.end(fs.readFileSync(path.join(__dirname,'public',files[route])));
+  }
+  if(req.method!=='GET'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)fail(403,'Cross-origin request blocked');
+  const payload = ['POST','PATCH','PUT'].includes(req.method) ? await body(req) : {};
+  const db=read();
+  if(route==='/api/health')return reply(200,{status:'ok',setupRequired:!db.users.length});
+  if(route==='/api/login'&&req.method==='POST'){
+   const ip=req.socket.remoteAddress, now=Date.now();let rate=attempts.get(ip);if(!rate||now-rate.start>900000){rate={start:now,count:0};attempts.set(ip,rate);}if(++rate.count>20)fail(429,'Too many attempts. Try again in 15 minutes.');
+   const b=payload,user=db.users.find(u=>u.email===text(b.email).toLowerCase()&&u.active);
+   if(!user||!verify(text(b.password,200),user.passwordHash))fail(401,'Email or password is incorrect');
+   attempts.delete(ip);const token=crypto.randomBytes(32).toString('hex');sessions.set(token,{id:user.id,expires:now+43200000});
+   return reply(200,{user:clean(user)},{'Set-Cookie':`crm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.COOKIE_SECURE==='true'?'; Secure':''}`});
+  }
+  const token=(req.headers.cookie||'').match(/(?:^|;\s*)crm_session=([a-f0-9]+)/)?.[1];const session=sessions.get(token);
+  if(!session||session.expires<Date.now()){sessions.delete(token);fail(401,'Please sign in');}
+  const user=db.users.find(u=>u.id===session.id&&u.active);if(!user)fail(401,'Account is inactive');
+  if(route==='/api/logout'&&req.method==='POST'){sessions.delete(token);return reply(200,{ok:true},{'Set-Cookie':'crm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});}
+  if(route==='/api/me')return reply(200,{user:clean(user)});
+  if(route==='/api/workspace'&&req.method==='GET')return reply(200,{user:clean(user),stages,users:db.users.map(clean),leads:db.leads.filter(l=>user.role==='admin'||l.ownerId===user.id),audit:user.role==='admin'?db.audit.slice(0,200):[]});
+  if(route==='/api/users'&&req.method==='POST'){
+   if(user.role!=='admin')fail(403,'Administrator access required');const b=payload;const email=text(b.email).toLowerCase();
+   if(!text(b.name)||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||typeof b.password!=='string'||b.password.length<12||b.password.length>200)fail(400,'Name, email and password (12–200 characters) required');
+   if(db.users.some(u=>u.email===email))fail(409,'Email already exists');if(!['admin','sales'].includes(b.role))fail(400,'Invalid role');
+   db.users.push({id:crypto.randomUUID(),name:text(b.name),email,role:b.role,active:true,passwordHash:hash(b.password)});audit(db,user,'Added team member '+text(b.name));save(db);return reply(201,{ok:true});
+  }
+  if(route.startsWith('/api/users/')&&req.method==='PATCH'){
+   if(user.role!=='admin')fail(403,'Administrator access required');const target=db.users.find(u=>u.id===route.split('/')[3]);if(!target)fail(404,'User not found');const b=payload;
+   if(target.id===user.id)fail(400,'You cannot deactivate your own account');if(typeof b.active!=='boolean')fail(400,'Active must be a boolean');target.active=b.active;audit(db,user,(b.active?'Activated ':'Deactivated ')+target.name);save(db);return reply(200,{ok:true});
+  }
+  if(route==='/api/leads'&&req.method==='POST'){
+   const b=payload,lead=leadFields(b,{id:crypto.randomUUID(),name:'',stage:'New',priority:'Medium',value:0,ownerId:user.id,createdAt:stamp(),activities:[],archived:false},db,user);
+   lead.updatedAt=stamp();lead.activities.unshift({id:crypto.randomUUID(),type:'created',text:'Lead created',actor:user.name,time:stamp()});db.leads.unshift(lead);audit(db,user,'Created '+lead.name,lead.id);save(db);return reply(201,{lead});
+  }
+  if(route.startsWith('/api/leads/')){
+   const id=route.split('/')[3],index=db.leads.findIndex(l=>l.id===id);let lead=db.leads[index];if(!lead)fail(404,'Lead not found');if(user.role!=='admin'&&lead.ownerId!==user.id)fail(403,'This lead belongs to another owner');
+   if(route.endsWith('/activities')&&req.method==='POST'){
+    const b=payload;if(!['note','call','email','meeting','follow-up'].includes(b.type)||!text(b.text))fail(400,'Activity type and description required');lead.activities.unshift({id:crypto.randomUUID(),type:b.type,text:text(b.text,5000),actor:user.name,time:stamp()});
+    if(b.completeFollowUp===true)lead.followUpAt='';audit(db,user,'Logged '+b.type+' on '+lead.name,id);
+   }else if(req.method==='PATCH'){
+    const b=payload;if(b.updatedAt!==lead.updatedAt)fail(409,'This lead changed. Refresh and try again.');const previous={...lead};lead=leadFields(b,lead,db,user);if(typeof b.archived==='boolean')lead.archived=b.archived;
+    const changes=Object.keys(lead).filter(k=>!['activities','updatedAt'].includes(k)&&lead[k]!==previous[k]);lead.activities.unshift({id:crypto.randomUUID(),type:'updated',text:'Updated: '+(changes.join(', ')||'details'),actor:user.name,time:stamp()});db.leads[index]=lead;audit(db,user,'Updated '+lead.name,id);
+   }else fail(405,'Method not allowed');
+   lead.updatedAt=stamp();save(db);return reply(200,{lead});
+  }
+  return reply(404,{error:'Endpoint not found'});
+ }catch(err){if(!err.status)console.error(err);reply(err.status||500,{error:err.status?err.message:'Server error'});}
+});
+if(require.main===module)server.listen(Number(process.env.PORT)||3100,'127.0.0.1',()=>console.log('Orbit Sales: http://localhost:'+(process.env.PORT||3100)));
+module.exports={server,read,save,hash,DIR};
