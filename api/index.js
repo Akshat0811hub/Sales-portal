@@ -1,2 +1,1 @@
-const { handler } = require("../server");
-module.exports = handler;
+const { handler } = require("../server"); module.exports = handler;
