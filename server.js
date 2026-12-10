@@ -1,4 +1,4 @@
-const http = require("node:http");
+﻿const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -397,7 +397,7 @@ const handler = async (req, res) => {
         b.password.length < 12 ||
         b.password.length > 200
       )
-        fail(400, "Name, email and password (12–200 characters) required");
+        fail(400, "Name, email and password (12â€“200 characters) required");
       if (db.users.some((u) => u.email === email))
         fail(409, "Email already exists");
       if (!["admin", "sales"].includes(b.role)) fail(400, "Invalid role");
@@ -464,7 +464,7 @@ const handler = async (req, res) => {
           b.password.length < 12 ||
           b.password.length > 200
         )
-          fail(400, "Password must be 12–200 characters");
+          fail(400, "Password must be 12â€“200 characters");
         next.passwordHash = hash(b.password);
       }
       if (
@@ -607,4 +607,4 @@ if (require.main === module)
   server.listen(Number(process.env.PORT) || 3100, "127.0.0.1", () =>
     console.log("Orbit Sales: http://localhost:" + (process.env.PORT || 3100)),
   );
-module.exports = { server, handler, read, save, hash, DIR };
+module.exports = Object.assign(handler, { server, handler, read, save, hash, DIR });
