@@ -139,6 +139,20 @@ a {
   color: #244f40;
   font-weight: 650;
 }
+.nav-count {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #edf1e5;
+  color: #3d634f;
+  font-weight: 600;
+}
+.nav button.active .nav-count {
+  background: #d5e2c9;
+  color: #1d4033;
+}
 .nav span {
   width: 20px;
   font-size: 17px;

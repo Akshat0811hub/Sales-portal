@@ -13,6 +13,8 @@
     { "source": "/sales", "destination": "/index.html" },
     { "source": "/admin", "destination": "/index.html" },
     { "source": "/leads", "destination": "/index.html" },
+    { "source": "/recruitment", "destination": "/index.html" },
+    { "source": "/bgv", "destination": "/index.html" },
     { "source": "/pipeline", "destination": "/index.html" },
     { "source": "/follow-ups", "destination": "/index.html" },
     { "source": "/history", "destination": "/index.html" },

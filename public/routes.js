@@ -2,6 +2,8 @@
   const pages = Object.freeze({
     Overview: "/",
     Leads: "/leads",
+    Recruitment: "/recruitment",
+    BGV: "/bgv",
     Pipeline: "/pipeline",
     "Follow-ups": "/follow-ups",
     History: "/history",

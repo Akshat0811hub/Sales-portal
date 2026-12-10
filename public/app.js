@@ -227,6 +227,8 @@ function login(message = "") {
     }
   };
 }
+const forcedService = () =>
+  page === "Recruitment" || page === "BGV" ? page : "";
 function render() {
   if (!state.user) return;
   if (state.user.role !== "admin" && ["Team", "Activity"].includes(page))
@@ -235,9 +237,16 @@ function render() {
     window.history.replaceState({}, "", CRM_ROUTES.pages[page]);
   document.title = page + " — Orbit Sales";
   const admin = state.user.role === "admin",
+    activeLeads = active(),
+    serviceCounts = {
+      Recruitment: activeLeads.filter((l) => l.service === "Recruitment").length,
+      BGV: activeLeads.filter((l) => l.service === "BGV").length,
+    },
     nav = [
       ["Overview", "◫"],
       ["Leads", "◎"],
+      ["Recruitment", "◈"],
+      ["BGV", "◇"],
       ["Pipeline", "▥"],
       ["Follow-ups", "◷"],
       ["History", "↗"],
@@ -252,7 +261,7 @@ function render() {
     admin && state.storage
       ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
       : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && page === "Leads" ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
 }
 function view() {
@@ -263,6 +272,10 @@ function view() {
       return overview();
     case "Leads":
       return leadsView();
+    case "Recruitment":
+      return leadsView("Recruitment");
+    case "BGV":
+      return leadsView("BGV");
     case "Pipeline":
       return pipeline();
     case "Follow-ups":
@@ -365,13 +378,14 @@ function overview() {
     true,
   )}</section>`;
 }
-function filtered() {
+function filtered(forced = "") {
   const q = query.trim().toLowerCase();
+  const activeService = forced || serviceFilter;
   const list = state.leads.filter(
     (l) =>
       Boolean(l.archived) === archived &&
       (!stageFilter || l.stage === stageFilter) &&
-      (!serviceFilter || l.service === serviceFilter) &&
+      (!activeService || l.service === activeService) &&
       (!priorityFilter || l.priority === priorityFilter) &&
       (!ownerFilter || l.ownerId === ownerFilter) &&
       (!q ||
@@ -401,8 +415,8 @@ function filtered() {
   });
   return list;
 }
-function leadsView() {
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, service or notes…" aria-label="Search leads" value="${esc(query)}"><select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select><select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><section class="panel" id="lead-table">${table(filtered())}</section>`;
+function leadsView(forced = "") {
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><section class="panel" id="lead-table">${table(filtered(forced))}</section>`;
 }
 function table(leads, compact = false) {
   if (!leads.length)
@@ -506,7 +520,7 @@ function bind() {
       } else if (el.dataset.lead) openLead(el.dataset.lead);
       else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
-        $("#lead-table").innerHTML = table(filtered());
+        $("#lead-table").innerHTML = table(filtered(forcedService()));
       } else if (el.dataset.historyMore) {
         historyLimit += 40;
         render();
@@ -597,37 +611,37 @@ function bind() {
   $("#search")?.addEventListener("input", (e) => {
     query = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#service-filter")?.addEventListener("change", (e) => {
     serviceFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#stage-filter")?.addEventListener("change", (e) => {
     stageFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#priority-filter")?.addEventListener("change", (e) => {
     priorityFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#owner-filter")?.addEventListener("change", (e) => {
     ownerFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#archive-filter")?.addEventListener("change", (e) => {
     archived = e.target.value === "true";
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#sort-filter")?.addEventListener("change", (e) => {
     sortBy = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered());
+    $("#lead-table").innerHTML = table(filtered(forcedService()));
   });
   $("#pipeline-search")?.addEventListener("input", (e) => {
     pipelineQuery = e.target.value;
@@ -770,7 +784,7 @@ function openLead(id, prefill = null) {
     company: prefill?.company || "",
     email: prefill?.email || "",
     phone: prefill?.phone || "",
-    service: prefill?.service || "",
+    service: prefill?.service || forcedService(),
     source: prefill?.source || "",
     notes: prefill?.notes || "",
     stage: "New",
@@ -990,6 +1004,7 @@ function openImportCsv() {
         const svc = get(idx.service).toLowerCase();
         if (svc === "recruitment") item.service = "Recruitment";
         else if (svc === "bgv") item.service = "BGV";
+        else if (forcedService()) item.service = forcedService();
         if (admin) {
           const val = get(idx.value).replace(/[₹,\s]/g, "");
           if (val && Number.isFinite(Number(val))) item.value = Number(val);
@@ -1150,7 +1165,9 @@ function openUser(id) {
 }
 function exportCsv() {
   const admin = isAdmin();
-  const rows = page === "Leads" ? filtered() : active();
+  const rows = ["Leads", "Recruitment", "BGV"].includes(page)
+    ? filtered(forcedService())
+    : active();
   const quote = (v) =>
     '"' +
     String(/^[=+@\-\t\r]/.test(String(v)) ? "'" + v : (v ?? "")).replace(

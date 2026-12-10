@@ -517,6 +517,8 @@ test("named pages, assets, HEAD, strict endpoint methods and Vercel routing", as
     "/sales",
     "/admin/",
     "/leads/",
+    "/recruitment",
+    "/bgv",
     "/pipeline",
     "/follow-ups",
     "/history",

@@ -88,6 +88,8 @@ test("all named pages survive reload and browser navigation", async ({
   const pages = {
     Overview: "/",
     Leads: "/leads",
+    Recruitment: "/recruitment",
+    BGV: "/bgv",
     Pipeline: "/pipeline",
     "Follow-ups": "/follow-ups",
     History: "/history",
@@ -273,5 +275,41 @@ test("CSV bulk import, quick follow-up actions, pipeline filter and own password
   await expect(page.getByRole("dialog")).not.toBeVisible();
   await page.getByRole("button", { name: "Refresh workspace" }).click();
   await expect(page.locator(".layout")).toBeVisible();
+  await page.getByRole("button", { name: "Change password" }).first().click();
+  await page.getByLabel("Current password").fill("updated-browser-pass-123");
+  await page.getByLabel("New password (12–200 chars)").fill("browser-test-password");
+  await page.getByLabel("Confirm new password").fill("browser-test-password");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("sidebar Recruitment and BGV buttons isolate leads by selected service", async ({
+  page,
+}) => {
+  await login(page, "admin@example.test", "/leads");
+  await page.locator('nav [data-page="BGV"]').click();
+  await expect(page).toHaveURL(/\/bgv$/);
+  await page.getByRole("button", { name: "New lead" }).click();
+  await expect(page.getByRole("dialog").getByLabel("Service")).toHaveValue("BGV");
+  await page.getByLabel("Contact person").fill("BGV Only Lead");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.locator("#lead-table")).toContainText("BGV Only Lead");
+
+  await page.locator('nav [data-page="Recruitment"]').click();
+  await expect(page).toHaveURL(/\/recruitment$/);
+  await expect(page.locator("#lead-table")).not.toContainText("BGV Only Lead");
+  await page.getByRole("button", { name: "New lead" }).click();
+  await expect(page.getByRole("dialog").getByLabel("Service")).toHaveValue(
+    "Recruitment",
+  );
+  await page.getByLabel("Contact person").fill("Recruitment Only Lead");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.locator("#lead-table")).toContainText("Recruitment Only Lead");
+
+  await page.locator('nav [data-page="BGV"]').click();
+  await expect(page.locator("#lead-table")).toContainText("BGV Only Lead");
+  await expect(page.locator("#lead-table")).not.toContainText(
+    "Recruitment Only Lead",
+  );
 });
