@@ -2,9 +2,32 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const DIR = process.env.CRM_DATA_DIR || path.join(__dirname, "data", "crm");
-fs.mkdirSync(DIR, { recursive: true });
+
+const ON_VERCEL = Boolean(process.env.VERCEL);
+
+// Local file storage (used on your PC, and by scripts/setup.js + import-legacy.js)
+const DIR =
+  process.env.CRM_DATA_DIR ||
+  (ON_VERCEL ? "/tmp/crm" : path.join(__dirname, "data", "crm"));
+try {
+  fs.mkdirSync(DIR, { recursive: true });
+} catch (e) {
+  console.error("Could not create data dir:", e.message);
+}
 const FILE = path.join(DIR, "database.json");
+
+// Cloud storage (Upstash Redis / Vercel KV) - used automatically when env vars exist
+const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const KV_TOKEN =
+  process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const KV_KEY = "orbit-sales-db";
+const useKV = Boolean(KV_URL && KV_TOKEN);
+
+// Stateless session signing (works across serverless instances)
+const SECRET =
+  process.env.SESSION_SECRET ||
+  (ON_VERCEL ? "" : crypto.randomBytes(32).toString("hex"));
+
 const stages = [
   "New",
   "Contacted",
@@ -14,8 +37,7 @@ const stages = [
   "Won",
   "Lost",
 ];
-const sessions = new Map(),
-  attempts = new Map();
+const attempts = new Map();
 const defaultPermissions = {
   createLeads: true,
   editLeads: true,
@@ -43,10 +65,8 @@ function validatePermissions(value) {
     fail(400, "Invalid access permissions");
   return value;
 }
-function revokeSessions(id) {
-  for (const [key, session] of sessions)
-    if (session.id === id) sessions.delete(key);
-}
+
+// ---- sync file storage (kept for scripts) ----
 function read() {
   return fs.existsSync(FILE)
     ? JSON.parse(fs.readFileSync(FILE, "utf8"))
@@ -56,6 +76,70 @@ function save(db) {
   fs.writeFileSync(FILE + ".tmp", JSON.stringify(db, null, 2));
   fs.renameSync(FILE + ".tmp", FILE);
 }
+
+// ---- async storage used by the server ----
+async function kv(command) {
+  const r = await fetch(KV_URL, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + KV_TOKEN,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(command),
+  });
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error("KV error: " + (j.error || r.status));
+  return j.result;
+}
+async function load() {
+  if (useKV) {
+    const v = await kv(["GET", KV_KEY]);
+    return v ? JSON.parse(v) : { users: [], leads: [], audit: [] };
+  }
+  if (ON_VERCEL)
+    fail(
+      500,
+      "Database not configured: connect an Upstash Redis / KV store to this Vercel project",
+    );
+  return read();
+}
+async function persist(db) {
+  if (useKV) {
+    await kv(["SET", KV_KEY, JSON.stringify(db)]);
+    return;
+  }
+  save(db);
+}
+
+// ---- stateless sessions ----
+function sign(payload) {
+  if (!SECRET) fail(500, "SESSION_SECRET is not set on the server");
+  const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", SECRET).update(b).digest("base64url");
+  return b + "." + sig;
+}
+function unsign(token) {
+  if (!SECRET || typeof token !== "string") return null;
+  const [b, sig] = token.split(".");
+  if (!b || !sig) return null;
+  const expected = crypto
+    .createHmac("sha256", SECRET)
+    .update(b)
+    .digest("base64url");
+  const a = Buffer.from(sig),
+    e = Buffer.from(expected);
+  if (a.length !== e.length || !crypto.timingSafeEqual(a, e)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(b, "base64url").toString("utf8"));
+    return p.exp > Date.now() ? p : null;
+  } catch {
+    return null;
+  }
+}
+const cookieFlags = () =>
+  "; HttpOnly; SameSite=Strict; Path=/" +
+  (process.env.COOKIE_SECURE === "true" || ON_VERCEL ? "; Secure" : "");
+
 function hash(password, salt = crypto.randomBytes(16).toString("hex")) {
   return salt + ":" + crypto.scryptSync(password, salt, 64).toString("hex");
 }
@@ -149,7 +233,8 @@ function leadFields(input, existing, db, user) {
     fail(400, "Choose an active owner");
   return out;
 }
-const server = http.createServer(async (req, res) => {
+
+const handler = async (req, res) => {
   const reply = (status, data, headers = {}) => {
     res.writeHead(status, {
       "Content-Type": "application/json",
@@ -196,11 +281,14 @@ const server = http.createServer(async (req, res) => {
       : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
-    const db = read();
+    const db = await load();
     if (route === "/api/health")
       return reply(200, { status: "ok", setupRequired: !db.users.length });
     if (route === "/api/login" && req.method === "POST") {
-      const ip = req.socket.remoteAddress,
+      const ip =
+          String(req.headers["x-forwarded-for"] || "")
+            .split(",")[0]
+            .trim() || req.socket.remoteAddress,
         now = Date.now();
       let rate = attempts.get(ip);
       if (!rate || now - rate.start > 900000) {
@@ -221,35 +309,30 @@ const server = http.createServer(async (req, res) => {
       )
         fail(401, "Email or password is incorrect");
       attempts.delete(ip);
-      const token = crypto.randomBytes(32).toString("hex");
-      sessions.set(token, { id: user.id, expires: now + 43200000 });
+      const token = sign({
+        id: user.id,
+        v: user.sessionVersion || 0,
+        exp: now + 43200000,
+      });
       return reply(
         200,
         { user: clean(user) },
-        {
-          "Set-Cookie": `crm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.COOKIE_SECURE === "true" ? "; Secure" : ""}`,
-        },
+        { "Set-Cookie": `crm_session=${token}${cookieFlags()}; Max-Age=43200` },
       );
     }
     const token = (req.headers.cookie || "").match(
-      /(?:^|;\s*)crm_session=([a-f0-9]+)/,
+      /(?:^|;\s*)crm_session=([A-Za-z0-9_.\-]+)/,
     )?.[1];
-    const session = sessions.get(token);
-    if (!session || session.expires < Date.now()) {
-      sessions.delete(token);
-      fail(401, "Please sign in");
-    }
+    const session = unsign(token);
+    if (!session) fail(401, "Please sign in");
     const user = db.users.find((u) => u.id === session.id && u.active);
     if (!user) fail(401, "Account is inactive");
+    if ((user.sessionVersion || 0) !== session.v) fail(401, "Please sign in");
     if (route === "/api/logout" && req.method === "POST") {
-      sessions.delete(token);
       return reply(
         200,
         { ok: true },
-        {
-          "Set-Cookie":
-            "crm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-        },
+        { "Set-Cookie": `crm_session=${cookieFlags()}; Max-Age=0` },
       );
     }
     if (route === "/api/me") return reply(200, { user: clean(user) });
@@ -334,7 +417,7 @@ const server = http.createServer(async (req, res) => {
             : validatePermissions(b.permissions),
       });
       audit(db, user, "Added team member " + text(b.name));
-      save(db);
+      await persist(db);
       return reply(201, { ok: true });
     }
     if (/^\/api\/users\/[^/]+$/.test(route) && req.method === "PATCH") {
@@ -402,6 +485,7 @@ const server = http.createServer(async (req, res) => {
           ),
         );
       Object.assign(target, next);
+      if (revoke) target.sessionVersion = (target.sessionVersion || 0) + 1;
       audit(
         db,
         user,
@@ -414,8 +498,7 @@ const server = http.createServer(async (req, res) => {
             .concat(b.revokeSessions ? ["signed out all sessions"] : [])
             .join(", "),
       );
-      save(db);
-      if (revoke) revokeSessions(target.id);
+      await persist(db);
       return reply(200, {
         ok: true,
         user: clean(target),
@@ -451,7 +534,7 @@ const server = http.createServer(async (req, res) => {
       });
       db.leads.unshift(lead);
       audit(db, user, "Created " + lead.name, lead.id);
-      save(db);
+      await persist(db);
       return reply(201, { lead });
     }
     if (route.startsWith("/api/leads/")) {
@@ -507,7 +590,7 @@ const server = http.createServer(async (req, res) => {
         audit(db, user, "Updated " + lead.name, id);
       } else fail(405, "Method not allowed");
       lead.updatedAt = stamp();
-      save(db);
+      await persist(db);
       return reply(200, { lead });
     }
     return reply(404, { error: "Endpoint not found" });
@@ -517,9 +600,11 @@ const server = http.createServer(async (req, res) => {
       error: err.status ? err.message : "Server error",
     });
   }
-});
+};
+
+const server = http.createServer(handler);
 if (require.main === module)
   server.listen(Number(process.env.PORT) || 3100, "127.0.0.1", () =>
     console.log("Orbit Sales: http://localhost:" + (process.env.PORT || 3100)),
   );
-module.exports = { server, read, save, hash, DIR };
+module.exports = { server, handler, read, save, hash, DIR };

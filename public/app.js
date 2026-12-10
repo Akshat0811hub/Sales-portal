@@ -12,7 +12,7 @@ const esc = (v) =>
     /[&<>"']/g,
     (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
+      c
       ],
   );
 const money = (v) =>
@@ -24,11 +24,11 @@ const money = (v) =>
 const date = (v) =>
   v
     ? new Intl.DateTimeFormat("en-IN", {
-        day: "numeric",
-        month: "short",
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(new Date(v))
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(v))
     : "Not scheduled";
 const initials = (n) =>
   esc(
@@ -59,12 +59,13 @@ async function api(url, method = "GET", data) {
     headers: method === "GET" ? {} : { "Content-Type": "application/json" },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  const result = await r.json();
-  if (!r.ok) {
-    if (r.status === 401 && url != "/login") login();
-    throw new Error(result.error || "Request failed");
+  const raw = await r.text();
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    result = { error: r.ok ? "Invalid server response" : "Server error (" + r.status + "). Please try again." };
   }
-  return result;
 }
 async function refresh() {
   state = await api("/workspace");
@@ -108,9 +109,9 @@ function render() {
       ["History", "↗"],
       ...(admin
         ? [
-            ["Team", "♧"],
-            ["Activity", "≋"],
-          ]
+          ["Team", "♧"],
+          ["Activity", "≋"],
+        ]
         : []),
     ];
   app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="logout" aria-label="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions"><span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : '<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>'}</div></div><div id="view">${view()}</div></div></main></div>`;
@@ -160,18 +161,18 @@ function overview() {
     .join(
       "",
     )}</section><div class="grid"><section class="panel"><div class="panelhead"><h2>Pipeline at a glance</h2><button data-page="Pipeline" class="text-button small">View pipeline ↗</button></div><div class="panelbody">${state.stages
-    .map((s) => {
-      const count = leads.filter((l) => l.stage === s).length;
-      return `<div class="pipeline-row"><span>${s}</span><progress max="${Math.max(leads.length, 1)}" value="${count}" aria-label="${s}: ${count} leads"></progress><strong>${count}</strong></div>`;
-    })
-    .join(
-      "",
-    )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div><section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
-    leads
-      .slice()
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 5),
-  )}</section>`;
+      .map((s) => {
+        const count = leads.filter((l) => l.stage === s).length;
+        return `<div class="pipeline-row"><span>${s}</span><progress max="${Math.max(leads.length, 1)}" value="${count}" aria-label="${s}: ${count} leads"></progress><strong>${count}</strong></div>`;
+      })
+      .join(
+        "",
+      )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div><section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
+        leads
+          .slice()
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, 5),
+      )}</section>`;
 }
 function filtered() {
   return state.leads.filter(
@@ -330,16 +331,15 @@ function openLead(id) {
     activities: [],
   };
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="lead-form"><div class="formgrid">${field("Candidate / lead name *", "name", l.name)}${field("Company", "company", l.company)}${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${field("Deal value (INR)", "value", l.value, "number")}${field("Source", "source", l.source)}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${
-      state.user.role === "admin"
-        ? `<label class="field">Owner<select name="ownerId">${state.users
-            .filter((u) => u.active || u.id === l.ownerId)
-            .map(
-              (u) =>
-                `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
-            )
-            .join("")}</select></label>`
-        : ""
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="lead-form"><div class="formgrid">${field("Candidate / lead name *", "name", l.name)}${field("Company", "company", l.company)}${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${field("Deal value (INR)", "value", l.value, "number")}${field("Source", "source", l.source)}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${state.user.role === "admin"
+      ? `<label class="field">Owner<select name="ownerId">${state.users
+        .filter((u) => u.active || u.id === l.ownerId)
+        .map(
+          (u) =>
+            `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
+        )
+        .join("")}</select></label>`
+      : ""
     }${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Next action", "nextAction", l.nextAction, "text", true)}<label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
   if (id && !can("editLeads"))
