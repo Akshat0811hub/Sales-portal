@@ -158,6 +158,13 @@ async function body(req) {
     fail(400, "Invalid JSON");
   }
 }
+const services = ["", "Recruitment", "BGV"];
+function leadForUser(lead, user) {
+  if (user.role === "admin") return lead;
+  const copy = { ...lead };
+  delete copy.value;
+  return copy;
+}
 function leadFields(input, existing, db, user) {
   const out = { ...existing };
   for (const key of [
@@ -165,11 +172,11 @@ function leadFields(input, existing, db, user) {
     "company",
     "phone",
     "email",
+    "service",
     "source",
     "priority",
     "stage",
     "ownerId",
-    "nextAction",
     "followUpAt",
     "expectedCloseAt",
     "tags",
@@ -180,7 +187,16 @@ function leadFields(input, existing, db, user) {
       if (typeof input[key] !== "string") fail(400, key + " must be text");
       out[key] = text(input[key], key === "notes" ? 5000 : 300);
     }
-  if (!out.name) fail(400, "Lead name is required");
+  if (!out.name) fail(400, "Contact person is required");
+  if (out.service) {
+    const match = services.find(
+      (s) => s && s.toLowerCase() === out.service.toLowerCase(),
+    );
+    if (!match) fail(400, "Service must be Recruitment or BGV");
+    out.service = match;
+  } else {
+    out.service = "";
+  }
   if (!stages.includes(out.stage)) fail(400, "Invalid pipeline stage");
   if (!["Low", "Medium", "High"].includes(out.priority))
     fail(400, "Invalid priority");
@@ -200,7 +216,7 @@ function leadFields(input, existing, db, user) {
   } else {
     out.closedAt = "";
   }
-  if (input.value !== undefined) {
+  if (user.role === "admin" && input.value !== undefined) {
     if (
       !["string", "number"].includes(typeof input.value) ||
       input.value === ""
@@ -516,9 +532,9 @@ const handler = async (req, res) => {
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
           .map(clean),
-        leads: db.leads.filter(
-          (l) => user.role === "admin" || l.ownerId === user.id,
-        ),
+        leads: db.leads
+          .filter((l) => user.role === "admin" || l.ownerId === user.id)
+          .map((l) => leadForUser(l, user)),
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
         ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
       });
@@ -680,6 +696,7 @@ const handler = async (req, res) => {
           {
             id: crypto.randomUUID(),
             name: "",
+            service: "",
             stage: "New",
             priority: "Medium",
             value: 0,
@@ -711,7 +728,7 @@ const handler = async (req, res) => {
       return reply(201, {
         created: created.length,
         skipped,
-        leads: created,
+        leads: created.map((l) => leadForUser(l, user)),
       });
     }
     if (route === "/api/leads" && req.method === "POST") {
@@ -722,6 +739,7 @@ const handler = async (req, res) => {
           {
             id: crypto.randomUUID(),
             name: "",
+            service: "",
             stage: "New",
             priority: "Medium",
             value: 0,
@@ -744,7 +762,7 @@ const handler = async (req, res) => {
       db.leads.unshift(lead);
       audit(db, user, "Created " + lead.name, lead.id);
       await persist(db);
-      return reply(201, { lead });
+      return reply(201, { lead: leadForUser(lead, user) });
     }
     if (route.startsWith("/api/leads/")) {
       const id = route.split("/")[3],
@@ -811,7 +829,7 @@ const handler = async (req, res) => {
       } else fail(405, "Method not allowed");
       lead.updatedAt = stamp(lead.updatedAt);
       await persist(db);
-      return reply(200, { lead });
+      return reply(200, { lead: leadForUser(lead, user) });
     }
     return reply(404, { error: "Endpoint not found" });
   } catch (err) {

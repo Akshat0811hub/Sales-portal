@@ -1029,6 +1029,23 @@ input[type="checkbox"] {
 .card.dragging {
   opacity: 0.55;
 }
+.card-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.card-created {
+  margin-top: 6px;
+}
+.lead-meta {
+  font-size: 11px;
+  color: var(--muted);
+  background: #f8faf5;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+}
 .pipeline-row {
   grid-template-columns: 92px 1fr auto;
 }

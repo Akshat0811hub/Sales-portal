@@ -839,6 +839,31 @@ test("bulk CSV import, closedAt/tags/lostReason, self-service password change an
   assert.equal(adminWs.storage.backend, "file");
   assert.equal(salesWs.storage, undefined);
 
+  const adminCreated = await request(
+    "/leads",
+    "POST",
+    { name: "Service Lead", service: "Recruitment", value: 250000, ownerId: "sales" },
+    admin,
+  );
+  assert.equal(adminCreated.status, 201);
+  assert.equal(adminCreated.data.lead.service, "Recruitment");
+  assert.equal(adminCreated.data.lead.value, 250000);
+  assert.equal(
+    (
+      await request(
+        "/leads",
+        "POST",
+        { name: "Bad Service", service: "Other" },
+        admin,
+      )
+    ).status,
+    400,
+  );
+  const salesViewWs = (await request("/workspace", "GET", undefined, sales)).data;
+  const salesLead = salesViewWs.leads.find((l) => l.name === "Service Lead");
+  assert.equal(salesLead.service, "Recruitment");
+  assert.equal(Object.hasOwn(salesLead, "value"), false);
+
   const bulk = await request(
     "/leads/bulk",
     "POST",

@@ -18,16 +18,15 @@ test("lead creation, pipeline, follow-up, archive, CSV and logout work together"
   await login(page);
   await expect(page).toHaveURL(/\/leads$/);
   await page.getByRole("button", { name: "New lead" }).click();
-  await page.getByLabel("Candidate / lead name").fill("Browser Flow Lead");
+  await page.getByLabel("Contact person").fill("Browser Flow Lead");
   await page.getByLabel("Company", { exact: true }).fill("Example Co");
+  await page.getByRole("dialog").getByLabel("Service").selectOption("Recruitment");
   await page.getByLabel("Deal value").fill("125000");
   await page.getByLabel("Next follow-up").fill("2030-12-10T10:30");
-  await page
-    .getByLabel("Next action", { exact: true })
-    .fill("Discuss proposal");
   await page.getByRole("button", { name: "Create lead" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   await expect(page.locator("#lead-table")).toContainText("Browser Flow Lead");
+  await expect(page.locator("#lead-table")).toContainText("Recruitment");
   await page.reload();
   await expect(page.locator("#lead-table")).toContainText("Browser Flow Lead");
   await page.locator('nav [data-page="Pipeline"]').click();
@@ -43,6 +42,8 @@ test("lead creation, pipeline, follow-up, archive, CSV and logout work together"
   await page
     .getByRole("button", { name: "Browser Flow Lead", exact: true })
     .click();
+  await expect(page.locator(".lead-meta")).toContainText("Created:");
+  await expect(page.getByLabel("Next action")).toHaveCount(0);
   await page.getByLabel("Activity type").selectOption("call");
   await page
     .getByLabel("Activity details")
@@ -134,7 +135,7 @@ test("team account creation, password reset and sales permissions", async ({
     .getByLabel("New password", { exact: true })
     .fill("replacement-password-123");
   await page.getByLabel("Confirm password").fill("replacement-password-123");
-  await page.getByLabel("Create candidates / leads", { exact: true }).uncheck();
+  await page.getByLabel("Create leads", { exact: true }).uncheck();
   await page.getByRole("button", { name: "Save account changes" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   const context = await browser.newContext();
@@ -147,7 +148,12 @@ test("team account creation, password reset and sales permissions", async ({
   await sales.getByRole("button", { name: "Sign in to workspace" }).click();
   await expect(sales.locator(".layout")).toBeVisible();
   await expect(sales.locator('nav [data-page="Team"]')).toHaveCount(0);
+  await expect(sales.locator("#view")).not.toContainText("Open pipeline");
+  await expect(sales.locator("#view")).not.toContainText("Won revenue");
+  await sales.locator('nav [data-page="Leads"]').click();
+  await expect(sales.locator("th", { hasText: "Value" })).toHaveCount(0);
   await expect(sales.getByRole("button", { name: "New lead" })).toBeDisabled();
+  await sales.locator('nav [data-page="Overview"]').click();
   await expect(sales).toHaveURL(/\/$/);
   await card.getByRole("button", { name: "Deactivate access" }).click();
   await sales.getByRole("button", { name: "Refresh workspace" }).click();
@@ -164,7 +170,7 @@ test("expired session closes sensitive dialogs and clears account filters", asyn
   await login(page);
   await page.getByLabel("Search leads").fill("Private search");
   await page.getByRole("button", { name: "New lead" }).click();
-  await page.getByLabel("Candidate / lead name").fill("Unsaved sensitive lead");
+  await page.getByLabel("Contact person").fill("Unsaved sensitive lead");
   await context.clearCookies();
   await page.getByRole("button", { name: "Create lead" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
@@ -196,7 +202,7 @@ test("history errors and invalid successful responses are visible", async ({
   await page.getByRole("button", { name: "Retry history" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.getByRole("button", { name: "New lead" }).click();
-  await page.getByLabel("Candidate / lead name").fill("Must not appear saved");
+  await page.getByLabel("Contact person").fill("Must not appear saved");
   await page.route("**/api/leads", (route) =>
     route.fulfill({
       status: 200,
@@ -215,7 +221,8 @@ test("mobile workspace and dialog remain usable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, "admin@example.test", "/");
   await page.getByRole("button", { name: "New lead" }).click();
-  await expect(page.getByLabel("Candidate / lead name")).toBeVisible();
+  await expect(page.getByLabel("Contact person")).toBeVisible();
+  await expect(page.getByRole("dialog").getByLabel("Service")).toBeVisible();
   await page.getByRole("button", { name: "Close dialog" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   await expect(
