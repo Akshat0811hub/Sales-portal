@@ -1,0 +1,270 @@
+const { test, expect } = require("@playwright/test");
+
+async function login(page, email = "admin@example.test", target = "/leads") {
+  await page.goto(target);
+  await page.getByLabel("Work email", { exact: true }).fill(email);
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("browser-test-password");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(page.locator(".layout")).toBeVisible();
+}
+
+test("lead creation, pipeline, follow-up, archive, CSV and logout work together", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page);
+  await expect(page).toHaveURL(/\/leads$/);
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Candidate / lead name").fill("Browser Flow Lead");
+  await page.getByLabel("Company", { exact: true }).fill("Example Co");
+  await page.getByLabel("Deal value").fill("125000");
+  await page.getByLabel("Next follow-up").fill("2030-12-10T10:30");
+  await page
+    .getByLabel("Next action", { exact: true })
+    .fill("Discuss proposal");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.locator("#lead-table")).toContainText("Browser Flow Lead");
+  await page.reload();
+  await expect(page.locator("#lead-table")).toContainText("Browser Flow Lead");
+  await page.locator('nav [data-page="Pipeline"]').click();
+  await page
+    .getByLabel("Stage for Browser Flow Lead")
+    .selectOption("Qualified");
+  await expect(
+    page
+      .locator(".column")
+      .filter({ has: page.locator(".columnhead", { hasText: "Qualified" }) }),
+  ).toContainText("Browser Flow Lead");
+  await page.locator('nav [data-page="Follow-ups"]').click();
+  await page
+    .getByRole("button", { name: "Browser Flow Lead", exact: true })
+    .click();
+  await page.getByLabel("Activity type").selectOption("call");
+  await page
+    .getByLabel("Activity details")
+    .fill("Proposal reviewed with client");
+  await page.getByLabel("Mark current follow-up complete").check();
+  await page.getByRole("button", { name: "Log activity" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "Proposal reviewed with client",
+  );
+  await expect(page.getByLabel("Next follow-up")).toHaveValue("");
+  await page.getByRole("button", { name: "Archive lead", exact: true }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await page.locator('nav [data-page="Leads"]').click();
+  await page.getByLabel("Show active or archived").selectOption("true");
+  await page
+    .getByRole("button", { name: "Browser Flow Lead", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Restore lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await page.getByLabel("Show active or archived").selectOption("false");
+  await expect(page.locator("#lead-table")).toContainText("Browser Flow Lead");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  expect((await download).suggestedFilename()).toBe("orbit-leads.csv");
+  await page
+    .getByRole("button", { name: "Sign out", exact: true })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Sign in to workspace" }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Work email")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("all named pages survive reload and browser navigation", async ({
+  page,
+}) => {
+  await login(page, "admin@example.test", "/team/");
+  await expect(page).toHaveURL(/\/team$/);
+  const pages = {
+    Overview: "/",
+    Leads: "/leads",
+    Pipeline: "/pipeline",
+    "Follow-ups": "/follow-ups",
+    History: "/history",
+    Team: "/team",
+    Activity: "/activity",
+  };
+  for (const [name, pathname] of Object.entries(pages)) {
+    await page.locator(`nav [data-page="${name}"]`).click();
+    await expect(page).toHaveURL(
+      new RegExp(pathname === "/" ? "/$" : pathname + "$"),
+    );
+    await page.reload();
+    await expect(page.locator("nav .active")).toContainText(name);
+    await expect(page.locator("#view")).not.toBeEmpty();
+  }
+  await page.locator('nav [data-page="Leads"]').click();
+  await page.locator('nav [data-page="Pipeline"]').click();
+  await page.goBack();
+  await expect(page.locator("nav .active")).toContainText("Leads");
+  await page.goForward();
+  await expect(page.locator("nav .active")).toContainText("Pipeline");
+});
+
+test("team account creation, password reset and sales permissions", async ({
+  page,
+  browser,
+}) => {
+  await login(page, "admin@example.test", "/team");
+  await page.getByRole("button", { name: "Add teammate" }).click();
+  await page.getByLabel("Full name").fill("Browser Teammate");
+  await page
+    .getByLabel("Work email", { exact: true })
+    .fill("teammate@example.test");
+  await page
+    .getByLabel("New password", { exact: true })
+    .fill("teammate-password-123");
+  await page.getByLabel("Confirm password").fill("teammate-password-123");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  const card = page
+    .locator(".teamcard")
+    .filter({ hasText: "teammate@example.test" });
+  await card.getByRole("button", { name: "Edit account & access" }).click();
+  await page
+    .getByLabel("New password", { exact: true })
+    .fill("replacement-password-123");
+  await page.getByLabel("Confirm password").fill("replacement-password-123");
+  await page.getByLabel("Create candidates / leads", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "Save account changes" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  const context = await browser.newContext();
+  const sales = await context.newPage();
+  await sales.goto(page.url());
+  await sales.getByLabel("Work email").fill("teammate@example.test");
+  await sales
+    .getByLabel("Password", { exact: true })
+    .fill("replacement-password-123");
+  await sales.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(sales.locator(".layout")).toBeVisible();
+  await expect(sales.locator('nav [data-page="Team"]')).toHaveCount(0);
+  await expect(sales.getByRole("button", { name: "New lead" })).toBeDisabled();
+  await expect(sales).toHaveURL(/\/$/);
+  await card.getByRole("button", { name: "Deactivate access" }).click();
+  await sales.getByRole("button", { name: "Refresh workspace" }).click();
+  await expect(sales.getByLabel("Work email")).toBeVisible();
+  await context.close();
+});
+
+test("expired session closes sensitive dialogs and clears account filters", async ({
+  page,
+  context,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page);
+  await page.getByLabel("Search leads").fill("Private search");
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Candidate / lead name").fill("Unsaved sensitive lead");
+  await context.clearCookies();
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.getByLabel("Work email")).toBeVisible();
+  await page.getByLabel("Work email").fill("sales@example.test");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("browser-test-password");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(page.getByLabel("Search leads")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "New lead" })).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+test("history errors and invalid successful responses are visible", async ({
+  page,
+}) => {
+  await login(page);
+  await page.route("**/api/history", (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "History unavailable" }),
+    }),
+  );
+  await page.locator('nav [data-page="History"]').click();
+  await expect(page.getByRole("alert")).toContainText("History unavailable");
+  await page.unroute("**/api/history");
+  await page.getByRole("button", { name: "Retry history" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Candidate / lead name").fill("Must not appear saved");
+  await page.route("**/api/leads", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: "<html>Proxy error</html>",
+    }),
+  );
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.locator("#form-error")).toContainText(
+    "Invalid server response",
+  );
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("mobile workspace and dialog remain usable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, "admin@example.test", "/");
+  await page.getByRole("button", { name: "New lead" }).click();
+  await expect(page.getByLabel("Candidate / lead name")).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Refresh workspace" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: "test-results/mobile-workspace.png",
+    fullPage: true,
+  });
+});
+
+test("CSV bulk import, quick follow-up actions, pipeline filter and own password change work", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/leads");
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  await page
+    .locator("#csv-text")
+    .fill(
+      "Name,Company,Phone,Email,Value,Source\nCSV Lead One,Orbit Tech,9876500001,csv1@example.test,75000,Website",
+    );
+  await expect(page.locator("#csv-preview")).toContainText("Ready to import 1 lead");
+  await page.getByRole("button", { name: "Import leads" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.locator("#lead-table")).toContainText("CSV Lead One");
+
+  await page.getByRole("button", { name: "CSV Lead One", exact: true }).click();
+  await page.getByLabel("Next follow-up").fill("2025-01-10T10:00");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+
+  await page.locator('nav [data-page="Follow-ups"]').click();
+  await expect(page.locator("#view")).toContainText("CSV Lead One");
+  await page.locator('[data-quick-done]').first().click();
+  await expect(page.locator("#view")).not.toContainText("CSV Lead One");
+
+  await page.locator('nav [data-page="Pipeline"]').click();
+  await page.getByLabel("Filter pipeline", { exact: true }).fill("CSV Lead");
+  await expect(page.locator("#pipeline-board")).toContainText("CSV Lead One");
+
+  await page.getByRole("button", { name: "Change password" }).first().click();
+  await page.getByLabel("Current password").fill("browser-test-password");
+  await page.getByLabel("New password (12–200 chars)").fill("updated-browser-pass-123");
+  await page.getByLabel("Confirm new password").fill("updated-browser-pass-123");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await page.getByRole("button", { name: "Refresh workspace" }).click();
+  await expect(page.locator(".layout")).toBeVisible();
+  expect(errors).toEqual([]);
+});

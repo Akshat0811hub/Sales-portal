@@ -1,32 +1,21 @@
-﻿const http = require("node:http");
+const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
-const ON_VERCEL = Boolean(process.env.VERCEL);
-
-// Local file storage (used on your PC, and by scripts/setup.js + import-legacy.js)
-const DIR =
-  process.env.CRM_DATA_DIR ||
-  (ON_VERCEL ? "/tmp/crm" : path.join(__dirname, "data", "crm"));
-try {
-  fs.mkdirSync(DIR, { recursive: true });
-} catch (e) {
-  console.error("Could not create data dir:", e.message);
-}
-const FILE = path.join(DIR, "database.json");
-
-// Cloud storage (Upstash Redis / Vercel KV) - used automatically when env vars exist
-const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const KV_TOKEN =
-  process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-const KV_KEY = "orbit-sales-db";
-const useKV = Boolean(KV_URL && KV_TOKEN);
-
-// Stateless session signing (works across serverless instances)
-const SECRET =
-  process.env.SESSION_SECRET ||
-  (ON_VERCEL ? "" : crypto.randomBytes(32).toString("hex"));
+const config = require("./lib/config");
+const {
+  DIR,
+  read,
+  save,
+  load,
+  persist,
+  throttleCheck,
+  throttleClear,
+  storageStats,
+} = require("./lib/storage");
+const routes = require("./public/routes");
+const SECRET = config.secret;
 
 const stages = [
   "New",
@@ -37,7 +26,6 @@ const stages = [
   "Won",
   "Lost",
 ];
-const attempts = new Map();
 const defaultPermissions = {
   createLeads: true,
   editLeads: true,
@@ -66,51 +54,6 @@ function validatePermissions(value) {
   return value;
 }
 
-// ---- sync file storage (kept for scripts) ----
-function read() {
-  return fs.existsSync(FILE)
-    ? JSON.parse(fs.readFileSync(FILE, "utf8"))
-    : { users: [], leads: [], audit: [] };
-}
-function save(db) {
-  fs.writeFileSync(FILE + ".tmp", JSON.stringify(db, null, 2));
-  fs.renameSync(FILE + ".tmp", FILE);
-}
-
-// ---- async storage used by the server ----
-async function kv(command) {
-  const r = await fetch(KV_URL, {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer " + KV_TOKEN,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(command),
-  });
-  const j = await r.json();
-  if (!r.ok || j.error) throw new Error("KV error: " + (j.error || r.status));
-  return j.result;
-}
-async function load() {
-  if (useKV) {
-    const v = await kv(["GET", KV_KEY]);
-    return v ? JSON.parse(v) : { users: [], leads: [], audit: [] };
-  }
-  if (ON_VERCEL)
-    fail(
-      500,
-      "Database not configured: connect an Upstash Redis / KV store to this Vercel project",
-    );
-  return read();
-}
-async function persist(db) {
-  if (useKV) {
-    await kv(["SET", KV_KEY, JSON.stringify(db)]);
-    return;
-  }
-  save(db);
-}
-
 // ---- stateless sessions ----
 function sign(payload) {
   if (!SECRET) fail(500, "SESSION_SECRET is not set on the server");
@@ -120,8 +63,8 @@ function sign(payload) {
 }
 function unsign(token) {
   if (!SECRET || typeof token !== "string") return null;
-  const [b, sig] = token.split(".");
-  if (!b || !sig) return null;
+  const [b, sig, extra] = token.split(".");
+  if (!b || !sig || extra !== undefined) return null;
   const expected = crypto
     .createHmac("sha256", SECRET)
     .update(b)
@@ -131,22 +74,30 @@ function unsign(token) {
   if (a.length !== e.length || !crypto.timingSafeEqual(a, e)) return null;
   try {
     const p = JSON.parse(Buffer.from(b, "base64url").toString("utf8"));
-    return p.exp > Date.now() ? p : null;
+    return p &&
+      typeof p.id === "string" &&
+      Number.isInteger(p.v) &&
+      Number.isFinite(p.exp) &&
+      p.exp > Date.now()
+      ? p
+      : null;
   } catch {
     return null;
   }
 }
 const cookieFlags = () =>
   "; HttpOnly; SameSite=Strict; Path=/" +
-  (process.env.COOKIE_SECURE === "true" || ON_VERCEL ? "; Secure" : "");
+  (config.secureCookies ? "; Secure" : "");
 
 function hash(password, salt = crypto.randomBytes(16).toString("hex")) {
   return salt + ":" + crypto.scryptSync(password, salt, 64).toString("hex");
 }
 function verify(password, stored) {
-  const [salt, key] = String(stored).split(":");
+  const [salt, key, extra] = String(stored).split(":");
   return (
-    !!key &&
+    !!salt &&
+    /^[a-f\d]{128}$/i.test(key || "") &&
+    extra === undefined &&
     crypto.timingSafeEqual(
       Buffer.from(hash(password, salt).split(":")[1], "hex"),
       Buffer.from(key, "hex"),
@@ -168,7 +119,8 @@ const text = (v, max = 200) =>
   String(v ?? "")
     .trim()
     .slice(0, max);
-const stamp = () => new Date().toISOString();
+const stamp = (previous) =>
+  new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString();
 function audit(db, user, action, leadId) {
   db.audit.unshift({
     id: crypto.randomUUID(),
@@ -179,13 +131,29 @@ function audit(db, user, action, leadId) {
   });
 }
 async function body(req) {
-  let data = "";
+  // Vercel may provide a parsed body; native Node supplies a readable stream.
+  if (req.body !== undefined) {
+    const raw =
+      typeof req.body === "string" || Buffer.isBuffer(req.body)
+        ? req.body.toString()
+        : JSON.stringify(req.body);
+    if (Buffer.byteLength(raw) > 262144) fail(413, "Request too large");
+    try {
+      return JSON.parse(raw);
+    } catch {
+      fail(400, "Invalid JSON");
+    }
+  }
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    data += chunk;
-    if (Buffer.byteLength(data) > 262144) fail(413, "Request too large");
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > 262144) fail(413, "Request too large");
+    chunks.push(buffer);
   }
   try {
-    return JSON.parse(data || "{}");
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
   } catch {
     fail(400, "Invalid JSON");
   }
@@ -203,22 +171,43 @@ function leadFields(input, existing, db, user) {
     "ownerId",
     "nextAction",
     "followUpAt",
+    "expectedCloseAt",
+    "tags",
+    "lostReason",
     "notes",
   ])
-    if (input[key] !== undefined)
+    if (input[key] !== undefined) {
+      if (typeof input[key] !== "string") fail(400, key + " must be text");
       out[key] = text(input[key], key === "notes" ? 5000 : 300);
+    }
   if (!out.name) fail(400, "Lead name is required");
   if (!stages.includes(out.stage)) fail(400, "Invalid pipeline stage");
   if (!["Low", "Medium", "High"].includes(out.priority))
     fail(400, "Invalid priority");
   if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email))
     fail(400, "Invalid email");
-  if (out.followUpAt) {
-    if (!Number.isFinite(Date.parse(out.followUpAt)))
-      fail(400, "Invalid follow-up date");
-    out.followUpAt = new Date(out.followUpAt).toISOString();
+  for (const [dateKey, label] of [
+    ["followUpAt", "Invalid follow-up date"],
+    ["expectedCloseAt", "Invalid expected close date"],
+  ]) {
+    if (out[dateKey]) {
+      if (!Number.isFinite(Date.parse(out[dateKey]))) fail(400, label);
+      out[dateKey] = new Date(out[dateKey]).toISOString();
+    }
   }
-  if (input.value !== undefined) out.value = Number(input.value);
+  if (["Won", "Lost"].includes(out.stage)) {
+    if (!out.closedAt) out.closedAt = stamp();
+  } else {
+    out.closedAt = "";
+  }
+  if (input.value !== undefined) {
+    if (
+      !["string", "number"].includes(typeof input.value) ||
+      input.value === ""
+    )
+      fail(400, "Invalid deal value");
+    out.value = Number(input.value);
+  }
   if (!Number.isFinite(out.value) || out.value < 0 || out.value > 1e12)
     fail(400, "Invalid deal value");
   if (user.role !== "admin" && out.ownerId !== user.id)
@@ -234,73 +223,163 @@ function leadFields(input, existing, db, user) {
   return out;
 }
 
+const securityHeaders = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "same-origin",
+  "Content-Security-Policy":
+    "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+};
+const apiRoutes = [
+  [/^\/api\/health$/, ["GET", "HEAD"]],
+  [/^\/api\/login$/, ["POST"]],
+  [/^\/api\/logout$/, ["POST"]],
+  [/^\/api\/account\/password$/, ["POST"]],
+  [/^\/api\/(me|history|workspace)$/, ["GET", "HEAD"]],
+  [/^\/api\/users$/, ["POST"]],
+  [/^\/api\/users\/[^/]+$/, ["PATCH"]],
+  [/^\/api\/leads$/, ["POST"]],
+  [/^\/api\/leads\/bulk$/, ["POST"]],
+  [/^\/api\/leads\/[^/]+$/, ["PATCH"]],
+  [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
+];
+const tokenKey = (token) =>
+  crypto.createHash("sha256").update(token).digest("hex");
+async function throttle(req, email) {
+  const forwarded = config.trustProxy
+    ? String(req.headers["x-forwarded-for"] || "")
+        .split(",")[0]
+        .trim()
+    : "";
+  const ip = forwarded || req.socket?.remoteAddress || "unknown";
+  for (const [identity, limit] of [
+    ["ip:" + ip, 100],
+    ["email:" + email, 20],
+  ]) {
+    const key = config.kvKey + ":login:" + tokenKey(identity);
+    if (await throttleCheck(key, limit, 900000))
+      fail(429, "Too many attempts. Try again in 15 minutes.");
+  }
+}
+async function clearAccountThrottle(email) {
+  const key = config.kvKey + ":login:" + tokenKey("email:" + email);
+  await throttleClear(key);
+}
+
 const handler = async (req, res) => {
+  const method = req.method === "HEAD" ? "GET" : req.method;
   const reply = (status, data, headers = {}) => {
     res.writeHead(status, {
-      "Content-Type": "application/json",
+      "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
+      ...securityHeaders,
       ...headers,
     });
-    res.end(JSON.stringify(data));
+    res.end(req.method === "HEAD" ? undefined : JSON.stringify(data));
   };
   try {
-    const u = new URL(req.url, "http://localhost"); const p = u.searchParams.get("p"); const route = p !== null ? "/api/" + p.replace(/^\/+/, "") : u.pathname;
-    if (!route.startsWith("/api/")) {
+    const u = new URL(req.url, "http://localhost");
+    // Only the Vercel adapter path consumes p; query strings cannot change real endpoints.
+    const adapter = ["/api", "/api/index", "/api/index.js"].includes(
+      u.pathname,
+    );
+    const p = adapter ? u.searchParams.get("p") : null;
+    const route = routes.normalize(
+      p !== null ? "/api/" + p.replace(/^\/+/, "") : u.pathname,
+    );
+    if (!route.startsWith("/api/") && route !== "/api") {
+      if (route === "/favicon.ico") {
+        if (method !== "GET")
+          return reply(
+            405,
+            { error: "Method not allowed" },
+            { Allow: "GET, HEAD" },
+          );
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#244f40" stroke-width="6"/><path d="M16 5a11 11 0 0 1 11 11" fill="none" stroke="#c7db85" stroke-width="6" stroke-linecap="round"/></svg>';
+        res.writeHead(200, {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+          ...securityHeaders,
+        });
+        return res.end(req.method === "HEAD" ? undefined : svg);
+      }
       const files = {
-        "/": "index.html",
-        "/sales": "index.html",
-        "/admin": "index.html",
         "/app.js": "app.js",
+        "/routes.js": "routes.js",
         "/style.css": "style.css",
       };
-      if (!files[route] || req.method !== "GET")
-        return reply(404, { error: "Not found" });
+      const file = routes.pageFor(route) ? "index.html" : files[route];
+      if (!file) return reply(404, { error: "Not found" });
+      if (method !== "GET")
+        return reply(
+          405,
+          { error: "Method not allowed" },
+          { Allow: "GET, HEAD" },
+        );
+      const contents = fs.readFileSync(path.join(__dirname, "public", file));
       res.writeHead(200, {
         "Content-Type": route.endsWith(".js")
-          ? "text/javascript"
+          ? "text/javascript; charset=utf-8"
           : route.endsWith(".css")
-            ? "text/css"
-            : "text/html",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy":
-          "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            ? "text/css; charset=utf-8"
+            : "text/html; charset=utf-8",
+        "Cache-Control": "no-cache",
+        ...securityHeaders,
       });
-      return res.end(
-        fs.readFileSync(path.join(__dirname, "public", files[route])),
-      );
+      return res.end(req.method === "HEAD" ? undefined : contents);
     }
-    if (
-      req.method !== "GET" &&
-      req.headers.origin &&
-      new URL(req.headers.origin).host !== req.headers.host
-    )
-      fail(403, "Cross-origin request blocked");
-    const payload = ["POST", "PATCH", "PUT"].includes(req.method)
+    const endpoint = apiRoutes.find(([pattern]) => pattern.test(route));
+    if (!endpoint) return reply(404, { error: "Endpoint not found" });
+    if (!endpoint[1].includes(req.method))
+      return reply(
+        405,
+        { error: "Method not allowed" },
+        { Allow: endpoint[1].join(", ") },
+      );
+    config.validateRuntime();
+    if (method !== "GET") {
+      if (req.headers["sec-fetch-site"] === "cross-site")
+        fail(403, "Cross-origin request blocked");
+      if (req.headers.origin) {
+        let origin;
+        try {
+          origin = new URL(req.headers.origin);
+        } catch {
+          fail(403, "Cross-origin request blocked");
+        }
+        const expectedHost = config.trustProxy
+          ? String(req.headers["x-forwarded-host"] || "")
+              .split(",")[0]
+              .trim() || req.headers.host
+          : req.headers.host;
+        if (
+          !["http:", "https:"].includes(origin.protocol) ||
+          (config.appOrigin
+            ? origin.origin !== config.appOrigin
+            : origin.host !== expectedHost)
+        )
+          fail(403, "Cross-origin request blocked");
+      }
+      if (
+        !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")
+      )
+        fail(415, "Content-Type must be application/json");
+    }
+    const payload = ["POST", "PATCH", "PUT"].includes(method)
       ? await body(req)
       : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
-    const db = await load();
+    let db = await load();
     if (route === "/api/health")
       return reply(200, { status: "ok", setupRequired: !db.users.length });
-    if (route === "/api/login" && req.method === "POST") {
-      const ip =
-          String(req.headers["x-forwarded-for"] || "")
-            .split(",")[0]
-            .trim() || req.socket.remoteAddress,
-        now = Date.now();
-      let rate = attempts.get(ip);
-      if (!rate || now - rate.start > 900000) {
-        rate = { start: now, count: 0 };
-        attempts.set(ip, rate);
-      }
-      if (++rate.count > 20)
-        fail(429, "Too many attempts. Try again in 15 minutes.");
+    if (route === "/api/login" && method === "POST") {
+      const now = Date.now();
       const b = payload,
-        user = db.users.find(
-          (u) => u.email === text(b.email).toLowerCase() && u.active,
-        );
+        email = text(b.email).toLowerCase(),
+        user = db.users.find((u) => u.email === email && u.active);
+      await throttle(req, email);
       if (
         !user ||
         typeof b.password !== "string" ||
@@ -308,10 +387,11 @@ const handler = async (req, res) => {
         !verify(b.password, user.passwordHash)
       )
         fail(401, "Email or password is incorrect");
-      attempts.delete(ip);
+      await clearAccountThrottle(email);
       const token = sign({
         id: user.id,
         v: user.sessionVersion || 0,
+        nonce: crypto.randomUUID(),
         exp: now + 43200000,
       });
       return reply(
@@ -321,24 +401,77 @@ const handler = async (req, res) => {
       );
     }
     const token = (req.headers.cookie || "").match(
-      /(?:^|;\s*)crm_session=([A-Za-z0-9_.\-]+)/,
+      /(?:^|;\s*)crm_session=([^;]+)/,
     )?.[1];
     const session = unsign(token);
-    if (!session) fail(401, "Please sign in");
+    if (!session || db.revokedSessions?.[tokenKey(token)])
+      fail(401, "Please sign in");
     const user = db.users.find((u) => u.id === session.id && u.active);
     if (!user) fail(401, "Account is inactive");
     if ((user.sessionVersion || 0) !== session.v) fail(401, "Please sign in");
-    if (route === "/api/logout" && req.method === "POST") {
+    if (route === "/api/logout" && method === "POST") {
+      const revokeToken = (targetDb) => {
+        targetDb.revokedSessions = Object.fromEntries(
+          Object.entries(targetDb.revokedSessions || {}).filter(
+            ([, exp]) => exp > Date.now(),
+          ),
+        );
+        targetDb.revokedSessions[tokenKey(token)] = session.exp;
+      };
+      revokeToken(db);
+      try {
+        await persist(db);
+      } catch (err) {
+        if (err.status !== 409) throw err;
+        db = await load();
+        revokeToken(db);
+        await persist(db);
+      }
       return reply(
         200,
         { ok: true },
         { "Set-Cookie": `crm_session=${cookieFlags()}; Max-Age=0` },
       );
     }
+    if (route === "/api/account/password" && method === "POST") {
+      const b = payload;
+      if (
+        typeof b.currentPassword !== "string" ||
+        !verify(b.currentPassword, user.passwordHash)
+      )
+        fail(401, "Current password is incorrect");
+      if (
+        typeof b.newPassword !== "string" ||
+        b.newPassword.length < 12 ||
+        b.newPassword.length > 200
+      )
+        fail(400, "New password must be 12-200 characters");
+      if (b.newPassword === b.currentPassword)
+        fail(400, "Choose a different new password");
+      user.passwordHash = hash(b.newPassword);
+      user.sessionVersion = (user.sessionVersion || 0) + 1;
+      audit(db, user, "Updated own password");
+      await persist(db);
+      const nextToken = sign({
+        id: user.id,
+        v: user.sessionVersion,
+        nonce: crypto.randomUUID(),
+        exp: Date.now() + 43200000,
+      });
+      return reply(
+        200,
+        { ok: true },
+        {
+          "Set-Cookie": `crm_session=${nextToken}${cookieFlags()}; Max-Age=43200`,
+        },
+      );
+    }
     if (route === "/api/me") return reply(200, { user: clean(user) });
-    if (route === "/api/history" && req.method === "GET") {
+    if (route === "/api/history" && method === "GET") {
       const legacy = (name) => {
-        const file = path.join(__dirname, "data", "sales", name + ".json");
+        if (Array.isArray(db.legacyHistory?.[name]))
+          return db.legacyHistory[name];
+        const file = path.join(config.legacyDir, name + ".json");
         return fs.existsSync(file)
           ? JSON.parse(fs.readFileSync(file, "utf8"))
           : [];
@@ -376,15 +509,18 @@ const handler = async (req, res) => {
           })),
       });
     }
-    if (route === "/api/workspace" && req.method === "GET")
+    if (route === "/api/workspace" && method === "GET")
       return reply(200, {
         user: clean(user),
         stages,
-        users: db.users.map(clean),
+        users: db.users
+          .filter((u) => user.role === "admin" || u.id === user.id)
+          .map(clean),
         leads: db.leads.filter(
           (l) => user.role === "admin" || l.ownerId === user.id,
         ),
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
+        ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
       });
     if (route === "/api/users" && req.method === "POST") {
       if (user.role !== "admin") fail(403, "Administrator access required");
@@ -397,7 +533,7 @@ const handler = async (req, res) => {
         b.password.length < 12 ||
         b.password.length > 200
       )
-        fail(400, "Name, email and password (12â€“200 characters) required");
+        fail(400, "Name, email and password (12-200 characters) required");
       if (db.users.some((u) => u.email === email))
         fail(409, "Email already exists");
       if (!["admin", "sales"].includes(b.role)) fail(400, "Invalid role");
@@ -464,7 +600,7 @@ const handler = async (req, res) => {
           b.password.length < 12 ||
           b.password.length > 200
         )
-          fail(400, "Password must be 12â€“200 characters");
+          fail(400, "Password must be 12-200 characters");
         next.passwordHash = hash(b.password);
       }
       if (
@@ -503,6 +639,79 @@ const handler = async (req, res) => {
         ok: true,
         user: clean(target),
         signInRequired: Boolean(revoke && target.id === user.id),
+      });
+    }
+    if (route === "/api/leads/bulk" && req.method === "POST") {
+      requirePermission(user, "createLeads");
+      const b = payload;
+      if (!Array.isArray(b.leads) || !b.leads.length || b.leads.length > 200)
+        fail(400, "Supply between 1 and 200 leads to import");
+      if (b.skipDuplicates !== undefined && typeof b.skipDuplicates !== "boolean")
+        fail(400, "skipDuplicates must be a boolean");
+      const skipDuplicates = Boolean(b.skipDuplicates);
+      const normPhone = (p) => {
+        const d = String(p || "").replace(/\D/g, "");
+        return d.length >= 7 ? d.slice(-10) : d;
+      };
+      const seenEmails = new Set(
+        db.leads.map((l) => text(l.email).toLowerCase()).filter(Boolean),
+      );
+      const seenPhones = new Set(
+        db.leads.map((l) => normPhone(l.phone)).filter(Boolean),
+      );
+      const created = [];
+      let skipped = 0;
+      let cursorTime = stamp();
+      for (const item of b.leads) {
+        if (!item || typeof item !== "object" || Array.isArray(item))
+          fail(400, "Each imported lead must be an object");
+        const candidateEmail = text(item.email).toLowerCase();
+        const candidatePhone = normPhone(item.phone);
+        if (
+          skipDuplicates &&
+          ((candidateEmail && seenEmails.has(candidateEmail)) ||
+            (candidatePhone && seenPhones.has(candidatePhone)))
+        ) {
+          skipped++;
+          continue;
+        }
+        const lead = leadFields(
+          item,
+          {
+            id: crypto.randomUUID(),
+            name: "",
+            stage: "New",
+            priority: "Medium",
+            value: 0,
+            ownerId: user.id,
+            createdAt: cursorTime,
+            activities: [],
+            archived: false,
+          },
+          db,
+          user,
+        );
+        cursorTime = stamp(cursorTime);
+        lead.updatedAt = cursorTime;
+        lead.activities.unshift({
+          id: crypto.randomUUID(),
+          type: "created",
+          text: "Imported via CSV",
+          actor: user.name,
+          time: cursorTime,
+        });
+        if (candidateEmail) seenEmails.add(candidateEmail);
+        if (candidatePhone) seenPhones.add(candidatePhone);
+        created.push(lead);
+      }
+      for (let i = created.length - 1; i >= 0; i--) db.leads.unshift(created[i]);
+      if (created.length)
+        audit(db, user, `Imported ${created.length} leads via CSV`);
+      await persist(db);
+      return reply(201, {
+        created: created.length,
+        skipped,
+        leads: created,
       });
     }
     if (route === "/api/leads" && req.method === "POST") {
@@ -559,12 +768,23 @@ const handler = async (req, res) => {
           actor: user.name,
           time: stamp(),
         });
-        if (b.completeFollowUp === true) lead.followUpAt = "";
+        if (
+          b.completeFollowUp !== undefined &&
+          typeof b.completeFollowUp !== "boolean"
+        )
+          fail(400, "Complete follow-up must be a boolean");
+        if (b.completeFollowUp === true) {
+          if (b.updatedAt !== lead.updatedAt)
+            fail(409, "This follow-up changed. Refresh and try again.");
+          lead.followUpAt = "";
+        }
         audit(db, user, "Logged " + b.type + " on " + lead.name, id);
       } else if (req.method === "PATCH") {
         const b = payload;
-        if (Object.keys(b).some((k) => !["updatedAt", "archived"].includes(k)))
-          requirePermission(user, "editLeads");
+        const archiveOnly = Object.keys(b).every((k) =>
+          ["updatedAt", "archived"].includes(k),
+        );
+        if (!archiveOnly) requirePermission(user, "editLeads");
         if (b.archived !== undefined) {
           requirePermission(user, "archiveLeads");
           if (typeof b.archived !== "boolean")
@@ -573,7 +793,7 @@ const handler = async (req, res) => {
         if (b.updatedAt !== lead.updatedAt)
           fail(409, "This lead changed. Refresh and try again.");
         const previous = { ...lead };
-        lead = leadFields(b, lead, db, user);
+        lead = archiveOnly ? { ...lead } : leadFields(b, lead, db, user);
         if (typeof b.archived === "boolean") lead.archived = b.archived;
         const changes = Object.keys(lead).filter(
           (k) =>
@@ -589,23 +809,56 @@ const handler = async (req, res) => {
         db.leads[index] = lead;
         audit(db, user, "Updated " + lead.name, id);
       } else fail(405, "Method not allowed");
-      lead.updatedAt = stamp();
+      lead.updatedAt = stamp(lead.updatedAt);
       await persist(db);
       return reply(200, { lead });
     }
     return reply(404, { error: "Endpoint not found" });
   } catch (err) {
-    if (!err.status) console.error(err);
+    if (!err.status) console.error("CRM request failed:", err.message);
     reply(err.status || 500, {
       error: err.status ? err.message : "Server error",
     });
   }
 };
 
-const server = http.createServer(handler);
-if (require.main === module)
-  server.listen(Number(process.env.PORT) || 3100, "127.0.0.1", () =>
-    console.log("Orbit Sales: http://localhost:" + (process.env.PORT || 3100)),
-  );
-module.exports = Object.assign(handler, { server, handler, read, save, hash, DIR });
-
+const server = http.createServer(
+  { requestTimeout: 30000, headersTimeout: 15000 },
+  handler,
+);
+if (require.main === module) {
+  try {
+    config.validateRuntime();
+    const port = Number(process.env.PORT || 3100);
+    if (!Number.isInteger(port) || port < 0 || port > 65535)
+      throw new Error("PORT must be an integer from 0 to 65535");
+    const host =
+      process.env.HOST || (config.production ? "0.0.0.0" : "127.0.0.1");
+    server.on("error", (err) => {
+      console.error("CRM failed to start:", err.message);
+      process.exitCode = 1;
+    });
+    server.listen(port, host, () =>
+      console.log(`Orbit Sales listening on ${host}:${server.address().port}`),
+    );
+    for (const signal of ["SIGINT", "SIGTERM"])
+      process.once(signal, () => {
+        server.close(() => process.exit(0));
+        setTimeout(() => {
+          server.closeAllConnections();
+          process.exit(1);
+        }, 10000).unref();
+      });
+  } catch (err) {
+    console.error("CRM configuration error:", err.message);
+    process.exitCode = 1;
+  }
+}
+module.exports = Object.assign(handler, {
+  server,
+  handler,
+  read,
+  save,
+  hash,
+  DIR,
+});

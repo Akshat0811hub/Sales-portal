@@ -6,6 +6,12 @@ const fs = require("node:fs"),
 process.env.CRM_DATA_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), "orbit-test-"),
 );
+process.env.CRM_STORAGE = "file";
+process.env.NODE_ENV = "test";
+process.env.VERCEL = "0";
+process.env.APP_ORIGIN = "";
+process.env.COOKIE_SECURE = "false";
+process.env.CRM_LEGACY_DIR = path.join(process.env.CRM_DATA_DIR, "legacy");
 const { server, save, hash, read } = require("../server");
 save({
   users: [
@@ -403,7 +409,12 @@ test("Authentication, ownership, lifecycle, follow-ups, audit, persistence and r
   result = await request(
     "/leads/" + lead.id + "/activities",
     "POST",
-    { type: "call", text: "Discussed requirements", completeFollowUp: true },
+    {
+      type: "call",
+      text: "Discussed requirements",
+      completeFollowUp: true,
+      updatedAt: lead.updatedAt,
+    },
     sales,
   );
   assert.equal(result.data.lead.followUpAt, "");
@@ -487,5 +498,444 @@ test("Authentication, ownership, lifecycle, follow-ups, audit, persistence and r
   assert.equal(
     (await request("/workspace", "GET", undefined, admin)).status,
     401,
+  );
+});
+
+const adminLogin = async () =>
+  (
+    await request("/login", "POST", {
+      email: "admin@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+test("named pages, assets, HEAD, strict endpoint methods and Vercel routing", async () => {
+  await ready;
+  for (const route of [
+    "/",
+    "/index.html",
+    "/sales",
+    "/admin/",
+    "/leads/",
+    "/pipeline",
+    "/follow-ups",
+    "/history",
+    "/team",
+    "/activity",
+  ]) {
+    const response = await fetch(base + route);
+    assert.equal(response.status, 200, route);
+    assert.match(response.headers.get("content-type"), /text\/html/);
+    assert.match(await response.text(), /\/routes.js/);
+    assert.match(
+      response.headers.get("content-security-policy"),
+      /frame-ancestors 'none'/,
+    );
+  }
+  for (const route of ["/app.js", "/routes.js", "/style.css"]) {
+    const response = await fetch(base + route, { method: "HEAD" });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "");
+  }
+  for (const route of [
+    "/missing",
+    "/data/crm/database.json",
+    "/.env",
+    "/legacy/sales-backend.js",
+  ])
+    assert.equal((await fetch(base + route)).status, 404, route);
+  assert.equal(
+    (await fetch(base + "/?p=health")).headers.get("content-type"),
+    "text/html; charset=utf-8",
+  );
+  assert.equal((await request("/workspace?p=health")).status, 401);
+  assert.equal((await request("/index?p=health")).status, 200);
+  assert.equal((await request("?p=health")).status, 200);
+  const wrong = await fetch(base + "/api/health", { method: "POST" });
+  assert.equal(wrong.status, 405);
+  assert.equal(wrong.headers.get("allow"), "GET, HEAD");
+  assert.equal((await request("/me", "POST", {})).status, 405);
+  const cookie = await adminLogin();
+  assert.equal(
+    (await request("/leads/not-an-id/activities", "PATCH", {}, cookie)).status,
+    405,
+  );
+  assert.equal(
+    (await request("/leads/not-an-id/extra", "PATCH", {}, cookie)).status,
+    404,
+  );
+  const head = await fetch(base + "/api/workspace", {
+    method: "HEAD",
+    headers: { cookie },
+  });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+});
+
+test("logout invalidates just that token and rejects replay and malformed signatures", async () => {
+  const first = await adminLogin(),
+    second = await adminLogin();
+  assert.notEqual(first, second);
+  assert.equal((await request("/logout", "POST", {}, first)).status, 200);
+  assert.equal(
+    (await request("/workspace", "GET", undefined, first)).status,
+    401,
+  );
+  assert.equal(
+    (await request("/workspace", "GET", undefined, second)).status,
+    200,
+  );
+  assert.equal(
+    (await request("/workspace", "GET", undefined, second + ".suffix")).status,
+    401,
+  );
+  const db = read();
+  db.users[0].passwordHash = "bad:short";
+  save(db);
+  assert.equal(
+    (
+      await request("/login", "POST", {
+        email: "admin@test.com",
+        password: "test-password-123",
+      })
+    ).status,
+    401,
+  );
+});
+
+test("concurrent edits cannot overwrite each other and timestamps always advance", async () => {
+  const cookie = await adminLogin();
+  let lead = (
+    await request("/leads", "POST", { name: "Concurrent lead" }, cookie)
+  ).data.lead;
+  const outcomes = await Promise.all([
+    request(
+      "/leads/" + lead.id,
+      "PATCH",
+      { name: "Edit A", updatedAt: lead.updatedAt },
+      cookie,
+    ),
+    request(
+      "/leads/" + lead.id,
+      "PATCH",
+      { name: "Edit B", updatedAt: lead.updatedAt },
+      cookie,
+    ),
+  ]);
+  assert.deepEqual(outcomes.map((r) => r.status).sort(), [200, 409]);
+  const winner = outcomes.find((r) => r.status === 200).data.lead;
+  assert.equal(read().leads[0].name, winner.name);
+  assert.ok(winner.updatedAt > lead.updatedAt);
+  const { load, persist } = require("../lib/storage");
+  const first = await load(),
+    second = await load();
+  first.leads[0].name = "First save";
+  await persist(first);
+  second.leads[0].name = "Stale save";
+  await assert.rejects(persist(second), { status: 409 });
+  assert.equal(read().leads[0].name, "First save");
+});
+
+test("finishing an old follow-up cannot erase a newly rescheduled one", async () => {
+  const cookie = await adminLogin();
+  const lead = (
+    await request(
+      "/leads",
+      "POST",
+      { name: "Follow-up", followUpAt: "2030-01-01T10:00:00Z" },
+      cookie,
+    )
+  ).data.lead;
+  const updated = (
+    await request(
+      "/leads/" + lead.id,
+      "PATCH",
+      { updatedAt: lead.updatedAt, followUpAt: "2030-02-01T10:00:00Z" },
+      cookie,
+    )
+  ).data.lead;
+  assert.equal(
+    (
+      await request(
+        "/leads/" + lead.id + "/activities",
+        "POST",
+        {
+          type: "follow-up",
+          text: "Done",
+          completeFollowUp: true,
+          updatedAt: lead.updatedAt,
+        },
+        cookie,
+      )
+    ).status,
+    409,
+  );
+  assert.equal(read().leads[0].followUpAt, updated.followUpAt);
+  assert.equal(
+    (
+      await request(
+        "/leads/" + lead.id + "/activities",
+        "POST",
+        {
+          type: "follow-up",
+          text: "Done",
+          completeFollowUp: true,
+          updatedAt: updated.updatedAt,
+        },
+        cookie,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(read().leads[0].followUpAt, "");
+});
+
+test("history stays in persistent storage and sales accounts receive only their own records", async () => {
+  const db = read();
+  db.legacyHistory = {
+    call_logs: [
+      { id: "one", recruiterName: "Sales", candidateName: "Visible" },
+      { id: "two", recruiterName: "Other", candidateName: "Hidden" },
+    ],
+    messages: [
+      { id: "three", salesPerson: "Sales", text: "Own message" },
+      { id: "four", salesPerson: "Other", text: "Private message" },
+    ],
+  };
+  save(db);
+  const cookie = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+  const history = (await request("/history", "GET", undefined, cookie)).data;
+  assert.equal(history.calls.length, 1);
+  assert.equal(history.calls[0].name, "Visible");
+  assert.equal(history.messages.length, 1);
+  const workspace = (await request("/workspace", "GET", undefined, cookie))
+    .data;
+  assert.equal(workspace.users.length, 1);
+  assert.equal(workspace.users[0].id, "sales");
+  assert.equal(workspace.audit.length, 0);
+});
+
+test("JSON types, content types, oversized bodies and malformed origins fail cleanly", async () => {
+  const cookie = await adminLogin();
+  for (const data of [
+    null,
+    [],
+    "text",
+    { name: {} },
+    { name: "Lead", value: true },
+    { name: "Lead", followUpAt: [] },
+  ])
+    assert.equal((await request("/leads", "POST", data, cookie)).status, 400);
+  assert.equal(
+    (
+      await request(
+        "/leads",
+        "POST",
+        { name: "Lead", notes: "x".repeat(262145) },
+        cookie,
+      )
+    ).status,
+    413,
+  );
+  assert.equal(
+    (
+      await request("/leads", "POST", { name: "Lead" }, cookie, {
+        "content-type": "text/plain",
+      })
+    ).status,
+    415,
+  );
+  for (const origin of ["null", "not a URL", "https://evil.test"])
+    assert.equal(
+      (await request("/logout", "POST", {}, cookie, { origin })).status,
+      403,
+    );
+  assert.equal(
+    (
+      await request("/logout", "POST", {}, cookie, {
+        "sec-fetch-site": "cross-site",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await request("/workspace", "GET", undefined, cookie)).status,
+    200,
+  );
+});
+
+test("Vercel parsed JSON body is supported by the same handler", async () => {
+  const { handler } = require("../server");
+  let status, response;
+  await handler(
+    {
+      method: "POST",
+      url: "/api/index?p=login",
+      headers: { "content-type": "application/json" },
+      body: { email: "admin@test.com", password: "test-password-123" },
+      socket: { remoteAddress: "adapter-test" },
+    },
+    {
+      writeHead(code) {
+        status = code;
+      },
+      end(value) {
+        response = JSON.parse(value);
+      },
+    },
+  );
+  assert.equal(status, 200);
+  assert.equal(response.user.role, "admin");
+});
+
+test("login throttling persists despite spoofed forwarding headers", async () => {
+  for (let i = 0; i < 20; i++)
+    assert.equal(
+      (
+        await request(
+          "/login",
+          "POST",
+          { email: "unknown@test.com", password: "wrong" },
+          undefined,
+          { "x-forwarded-for": "192.0.2." + i },
+        )
+      ).status,
+      401,
+    );
+  assert.equal(
+    (
+      await request(
+        "/login",
+        "POST",
+        { email: "unknown@test.com", password: "wrong" },
+        undefined,
+        { "x-forwarded-for": "198.51.100.1" },
+      )
+    ).status,
+    429,
+  );
+});
+
+test("bulk CSV import, closedAt/tags/lostReason, self-service password change and storage telemetry", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const fav = await fetch(base + "/favicon.ico");
+  assert.equal(fav.status, 200);
+  assert.match(fav.headers.get("content-type"), /image\/svg\+xml/);
+
+  const adminWs = (await request("/workspace", "GET", undefined, admin)).data;
+  const salesWs = (await request("/workspace", "GET", undefined, sales)).data;
+  assert.equal(adminWs.storage.backend, "file");
+  assert.equal(salesWs.storage, undefined);
+
+  const bulk = await request(
+    "/leads/bulk",
+    "POST",
+    {
+      skipDuplicates: true,
+      leads: [
+        {
+          name: "Bulk Lead 1",
+          email: "bulk1@example.test",
+          phone: "+91 98765 43210",
+          value: 50000,
+          tags: "Hot, Inbound",
+        },
+        {
+          name: "Bulk Duplicate Email",
+          email: "BULK1@example.test",
+          phone: "9999999999",
+        },
+        {
+          name: "Bulk Duplicate Phone",
+          email: "unique@example.test",
+          phone: "9876543210",
+        },
+        {
+          name: "Bulk Lead 2",
+          email: "bulk2@example.test",
+          stage: "Won",
+          value: 90000,
+        },
+      ],
+    },
+    sales,
+  );
+  assert.equal(bulk.status, 201);
+  assert.equal(bulk.data.created, 2);
+  assert.equal(bulk.data.skipped, 2);
+  const wonLead = bulk.data.leads.find((l) => l.name === "Bulk Lead 2");
+  assert.ok(wonLead.closedAt);
+
+  const reopened = await request(
+    "/leads/" + wonLead.id,
+    "PATCH",
+    {
+      updatedAt: wonLead.updatedAt,
+      stage: "Negotiation",
+      lostReason: "",
+    },
+    sales,
+  );
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.data.lead.closedAt, "");
+
+  const lost = await request(
+    "/leads/" + wonLead.id,
+    "PATCH",
+    {
+      updatedAt: reopened.data.lead.updatedAt,
+      stage: "Lost",
+      lostReason: "Price / Budget",
+    },
+    sales,
+  );
+  assert.equal(lost.status, 200);
+  assert.ok(lost.data.lead.closedAt);
+  assert.equal(lost.data.lead.lostReason, "Price / Budget");
+
+  assert.equal(
+    (
+      await request(
+        "/account/password",
+        "POST",
+        {
+          currentPassword: "wrong-password",
+          newPassword: "new-sales-password-123",
+        },
+        sales,
+      )
+    ).status,
+    401,
+  );
+  const pwChanged = await request(
+    "/account/password",
+    "POST",
+    {
+      currentPassword: "test-password-123",
+      newPassword: "new-sales-password-123",
+    },
+    sales,
+  );
+  assert.equal(pwChanged.status, 200);
+  assert.ok(pwChanged.cookie);
+  assert.equal(
+    (await request("/workspace", "GET", undefined, sales)).status,
+    401,
+  );
+  assert.equal(
+    (await request("/workspace", "GET", undefined, pwChanged.cookie)).status,
+    200,
   );
 });

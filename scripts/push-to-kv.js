@@ -1,30 +1,23 @@
-// One-time: copies your local data/crm/database.json into the cloud database.
-// Usage:  node --env-file=.env.local scripts/push-to-kv.js
+// Copies local records only into an EMPTY Redis key. Never overwrites live data.
 const fs = require("node:fs");
-const path = require("node:path");
-
-const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const token =
-  process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-const file = path.join(__dirname, "..", "data", "crm", "database.json");
-
-if (!url || !token) {
-  console.error("KV_REST_API_URL / KV_REST_API_TOKEN not found in environment.");
-  process.exit(1);
-}
-if (!fs.existsSync(file)) {
-  console.error("Local database not found: " + file + "\nRun `npm run setup` first.");
-  process.exit(1);
-}
+const { FILE, kv, parse } = require("../lib/storage");
+const config = require("../lib/config");
 
 (async () => {
-  const r = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer " + token,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(["SET", "orbit-sales-db", fs.readFileSync(file, "utf8")]),
-  });
-  console.log(r.status, await r.text());
-})();
+  if (!config.useKV)
+    throw new Error("Configure the Redis REST URL and token first");
+  if (!fs.existsSync(FILE))
+    throw new Error(
+      "Local database not found. Set CRM_DATA_DIR to the source directory.",
+    );
+  const raw = fs.readFileSync(FILE, "utf8");
+  parse(raw);
+  if ((await kv(["SET", config.kvKey, raw, "NX"])) !== "OK")
+    throw new Error(
+      "Destination already contains data. Nothing was overwritten. Back up and reconcile it before migrating.",
+    );
+  console.log("Local database copied to the empty Redis store.");
+})().catch((err) => {
+  console.error(err.message);
+  process.exitCode = 1;
+});

@@ -2,13 +2,23 @@
   "name": "orbit-sales-crm",
   "version": "2.0.0",
   "private": true,
+  "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --env-file-if-exists=.env server.js",
+    "build": "node scripts/check.js",
     "test": "node --test test/*.test.js",
-    "setup": "node scripts/setup.js",
-    "import:legacy": "node scripts/import-legacy.js"
+    "test:e2e": "playwright test",
+    "check": "npm run build && npm test && npm run test:e2e",
+    "setup": "node --env-file-if-exists=.env scripts/setup.js",
+    "import:legacy": "node --env-file-if-exists=.env scripts/import-legacy.js",
+    "db:backup": "node --env-file-if-exists=.env scripts/backup.js",
+    "db:push": "node --env-file-if-exists=.env scripts/push-to-kv.js",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate-storage.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": "22.x"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }

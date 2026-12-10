@@ -2,17 +2,29 @@ const $ = (s) => document.querySelector(s),
   app = $("#app"),
   modal = $("#modal");
 let state = { leads: [], users: [], stages: [], audit: [] },
-  page = "Overview",
+  page = CRM_ROUTES.pageFor(location.pathname) || "Overview",
   query = "",
   stageFilter = "",
+  priorityFilter = "",
   ownerFilter = "",
-  archived = false;
+  sortBy = "updated",
+  leadPage = 1,
+  archived = false,
+  pipelineQuery = "",
+  pipelineOwner = "",
+  historyQuery = "",
+  historyType = "all",
+  historyLimit = 40;
+const PAGE_SIZE = 50;
+let sessionEpoch = 0,
+  refreshVersion = 0;
+
 const esc = (v) =>
   String(v ?? "").replace(
     /[&<>"']/g,
     (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-      c
+        c
       ],
   );
 const money = (v) =>
@@ -22,14 +34,20 @@ const money = (v) =>
     maximumFractionDigits: 0,
   }).format(v || 0);
 const date = (v) =>
-  v
+  v && Number.isFinite(Date.parse(v))
     ? new Intl.DateTimeFormat("en-IN", {
-      day: "numeric",
-      month: "short",
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(new Date(v))
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(new Date(v))
     : "Not scheduled";
+const formatBytes = (bytes) => {
+  const b = Number(bytes || 0);
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(2) + " MB";
+};
 const initials = (n) =>
   esc(
     String(n || "?")
@@ -43,10 +61,35 @@ const owner = (id) =>
   state.users.find((u) => u.id === id)?.name || "Unassigned";
 const active = () => state.leads.filter((l) => !l.archived);
 const overdue = (l) => l.followUpAt && new Date(l.followUpAt) < new Date();
+const isDueToday = (l) => {
+  if (!l.followUpAt || overdue(l)) return false;
+  const d = new Date(l.followUpAt);
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+};
 const pending = () =>
   active()
     .filter((l) => l.followUpAt && !["Won", "Lost"].includes(l.stage))
     .sort((a, b) => a.followUpAt.localeCompare(b.followUpAt));
+const normPhone = (p) => {
+  const d = String(p || "").replace(/\D/g, "");
+  return d.length >= 7 ? d.slice(-10) : d;
+};
+const telHref = (phone) => {
+  const clean = String(phone || "").replace(/[^\d+]/g, "");
+  return clean.length >= 7 ? "tel:" + clean : "";
+};
+const waHref = (phone) => {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length < 7) return "";
+  const full = digits.length === 10 ? "91" + digits : digits;
+  return "https://wa.me/" + full;
+};
+
 function toast(message) {
   $("#toast").textContent = message;
   $("#toast").classList.add("show");
@@ -54,37 +97,94 @@ function toast(message) {
   toast.timer = setTimeout(() => $("#toast").classList.remove("show"), 4000);
 }
 async function api(url, method = "GET", data) {
-  const r = await fetch("/api" + url, {
-    method,
-    headers: method === "GET" ? {} : { "Content-Type": "application/json" },
-    body: data === undefined ? undefined : JSON.stringify(data),
-  });
+  const epoch = sessionEpoch;
+  let r;
+  try {
+    r = await fetch("/api" + url, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: method === "GET" ? {} : { "Content-Type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new Error(
+      "Could not reach the server. Check your connection and refresh before retrying a save.",
+    );
+  }
   const raw = await r.text();
   let result;
   try {
     result = JSON.parse(raw);
   } catch {
-    result = {
-      error: r.ok
-        ? "Invalid server response"
-        : "Server error (" + r.status + "). Please try again.",
-    };
+    throw new Error(
+      "Invalid server response (" +
+        r.status +
+        "). Please refresh and try again.",
+    );
   }
+  if (!result || typeof result !== "object")
+    throw new Error("Invalid server response");
   if (!r.ok) {
-    if (r.status === 401 && url != "/login") login();
-    throw new Error(result.error || "Request failed");
+    if (r.status === 401 && url !== "/login" && epoch === sessionEpoch)
+      login("Your session ended. Please sign in again.");
+    throw Object.assign(new Error(result.error || "Request failed"), {
+      status: r.status,
+    });
   }
   return result;
 }
 async function refresh() {
+  const version = ++refreshVersion,
+    epoch = sessionEpoch;
   const ws = await api("/workspace");
   if (!ws || !ws.user) throw new Error("Could not load workspace");
-  let history = { calls: [], messages: [] };
-  try {
-    history = await api("/history");
-  } catch {}
-  state = { ...ws, history };
+  let history = state.history || { calls: [], messages: [] },
+    historyError = "";
+  if (page === "History") {
+    try {
+      history = await api("/history");
+    } catch (err) {
+      if (err.status === 401) throw err;
+      historyError = err.message;
+    }
+  }
+  if (version !== refreshVersion || epoch !== sessionEpoch) return false;
+  state = { ...ws, history, historyError };
   render();
+  return true;
+}
+function navigate(next, replace = false) {
+  page = Object.hasOwn(CRM_ROUTES.pages, next) ? next : "Overview";
+  if (state.user?.role !== "admin" && ["Team", "Activity"].includes(page))
+    page = "Overview";
+  const pathname = CRM_ROUTES.pages[page];
+  if (location.pathname !== pathname)
+    window.history[replace ? "replaceState" : "pushState"]({}, "", pathname);
+  if (state.user) render();
+}
+window.addEventListener("popstate", () => {
+  page = CRM_ROUTES.pageFor(location.pathname) || "Overview";
+  if (state.user) {
+    navigate(page, true);
+    if (page === "History") refresh().catch((err) => toast(err.message));
+  }
+});
+function formError(form, message) {
+  const error = form.querySelector(".error");
+  if (modal.open && form.isConnected && error) error.textContent = message;
+  else toast(message);
+}
+async function afterSave(message, reopenLead) {
+  modal.close();
+  try {
+    if (!(await refresh())) return;
+    if (reopenLead) openLead(reopenLead);
+    toast(message);
+  } catch (err) {
+    toast(message + ". Could not refresh: " + err.message);
+  }
 }
 const options = (values, current) =>
   values
@@ -96,7 +196,18 @@ const options = (values, current) =>
 const empty = (title, detail) =>
   `<div class="empty"><strong>${title}</strong>${detail}</div>`;
 function login(message = "") {
-  page = "Overview";
+  sessionEpoch++;
+  refreshVersion++;
+  state = { leads: [], users: [], stages: [], audit: [] };
+  query = stageFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = historyQuery = "";
+  sortBy = "updated";
+  historyType = "all";
+  historyLimit = 40;
+  leadPage = 1;
+  archived = false;
+  modal.close();
+  modal.innerHTML = "";
+  app.onclick = app.onchange = null;
   app.innerHTML = `<div class="login"><section class="login-art"><div class="brand"><i></i>orbit<span class="small"> / SALES</span></div><div><div class="eyebrow">Less friction. More connection.</div><h1>Good relationships.<br>Great outcomes.</h1><p>A calmer place to move conversations forward. Your leads, next steps and team, in one thoughtful workspace.</p></div><div class="small">SALES WORKSPACE · BUILT FOR MOMENTUM</div></section><section class="login-form"><form id="login"><div class="eyebrow">ORBIT / SALES WORKSPACE</div><h1>Welcome back.</h1><p class="sub">Your next opportunity starts here.</p><label for="email">Work email</label><input id="email" type="email" name="email" autocomplete="username" required placeholder="you@company.com"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required placeholder="Enter your password"><button class="primary">Sign in to workspace →</button><p class="error" id="login-error">${esc(message)}</p><p class="sub small">An invitation-only workspace. Contact your administrator for access.</p></form></section></div>`;
   $("#login").onsubmit = async (e) => {
     e.preventDefault();
@@ -104,15 +215,23 @@ function login(message = "") {
     button.disabled = true;
     try {
       await api("/login", "POST", Object.fromEntries(new FormData(e.target)));
+      sessionEpoch++;
       await refresh();
     } catch (err) {
-      $("#login-error").textContent = err.message;
+      if ($("#login-error")) $("#login-error").textContent = err.message;
+      else toast(err.message);
     } finally {
       button.disabled = false;
     }
   };
 }
 function render() {
+  if (!state.user) return;
+  if (state.user.role !== "admin" && ["Team", "Activity"].includes(page))
+    page = "Overview";
+  if (location.pathname !== CRM_ROUTES.pages[page])
+    window.history.replaceState({}, "", CRM_ROUTES.pages[page]);
+  document.title = page + " — Orbit Sales";
   const admin = state.user.role === "admin",
     nav = [
       ["Overview", "◫"],
@@ -122,12 +241,16 @@ function render() {
       ["History", "↗"],
       ...(admin
         ? [
-          ["Team", "♧"],
-          ["Activity", "≋"],
-        ]
+            ["Team", "♧"],
+            ["Activity", "≋"],
+          ]
         : []),
     ];
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="logout" aria-label="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions"><span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : '<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>'}</div></div><div id="view">${view()}</div></div></main></div>`;
+  const storagePill =
+    admin && state.storage
+      ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
+      : "";
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && page === "Leads" ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
 }
 function view() {
@@ -152,18 +275,53 @@ function overview() {
   const leads = active(),
     open = leads.filter((l) => !["Won", "Lost"].includes(l.stage)),
     won = leads.filter((l) => l.stage === "Won"),
+    lost = leads.filter((l) => l.stage === "Lost"),
+    closedTotal = won.length + lost.length,
+    winRate = closedTotal ? Math.round((won.length / closedTotal) * 100) : 0,
+    now = new Date(),
+    monthWon = won
+      .filter((l) => {
+        const d = new Date(l.closedAt || l.updatedAt);
+        return (
+          Number.isFinite(d.getTime()) &&
+          d.getMonth() === now.getMonth() &&
+          d.getFullYear() === now.getFullYear()
+        );
+      })
+      .reduce((s, l) => s + (l.value || 0), 0),
     due = pending().filter(overdue);
+
+  const teamPerf =
+    state.user.role === "admin"
+      ? `<section class="panel sectiongap"><div class="panelhead"><h2>Team performance</h2><span class="sub">${state.storage ? esc(state.storage.limitLabel) + " · " + esc(formatBytes(state.storage.approxBytes)) + " used" : "Active pipeline by teammate"}</span></div><div class="tablewrap"><table><thead><tr><th>Teammate</th><th>Open leads</th><th>Open pipeline</th><th>Won deals</th><th>Won revenue</th><th>Overdue</th></tr></thead><tbody>${state.users
+          .filter((u) => u.active)
+          .map((u) => {
+            const mine = leads.filter((l) => l.ownerId === u.id);
+            const myOpen = mine.filter(
+              (l) => !["Won", "Lost"].includes(l.stage),
+            );
+            const myWon = mine.filter((l) => l.stage === "Won");
+            const myOverdue = myOpen.filter(overdue);
+            return `<tr><td><strong>${esc(u.name)}</strong> <span class="sub small">${esc(u.role)}</span></td><td>${myOpen.length}</td><td>${money(myOpen.reduce((s, l) => s + (l.value || 0), 0))}</td><td>${myWon.length}</td><td>${money(myWon.reduce((s, l) => s + (l.value || 0), 0))}</td><td><span class="${myOverdue.length ? "pill overdue" : "pill"}">${myOverdue.length}</span></td></tr>`;
+          })
+          .join("")}</tbody></table></div></section>`
+      : "";
+
   return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section><section class="stats">${[
-    ["Total leads", leads.length, "All active relationships"],
+    [
+      "Total leads",
+      leads.length,
+      `${winRate}% win rate (${won.length} won / ${lost.length} lost)`,
+    ],
     [
       "Open pipeline",
       money(open.reduce((s, l) => s + l.value, 0)),
-      "Potential deal value",
+      open.length + " open opportunities",
     ],
     [
       "Won revenue",
       money(won.reduce((s, l) => s + l.value, 0)),
-      won.length + " successful deals",
+      `This month: ${money(monthWon)}`,
     ],
     ["Follow-ups overdue", due.length, "Time for a fresh conversation"],
   ]
@@ -174,57 +332,117 @@ function overview() {
     .join(
       "",
     )}</section><div class="grid"><section class="panel"><div class="panelhead"><h2>Pipeline at a glance</h2><button data-page="Pipeline" class="text-button small">View pipeline ↗</button></div><div class="panelbody">${state.stages
-      .map((s) => {
-        const count = leads.filter((l) => l.stage === s).length;
-        return `<div class="pipeline-row"><span>${s}</span><progress max="${Math.max(leads.length, 1)}" value="${count}" aria-label="${s}: ${count} leads"></progress><strong>${count}</strong></div>`;
-      })
-      .join(
-        "",
-      )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div><section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
-        leads
-          .slice()
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-          .slice(0, 5),
-      )}</section>`;
+    .map((s) => {
+      const stageLeads = leads.filter((l) => l.stage === s);
+      const count = stageLeads.length;
+      const val = stageLeads.reduce((sum, l) => sum + (l.value || 0), 0);
+      return `<div class="pipeline-row"><span>${s}</span><progress max="${Math.max(leads.length, 1)}" value="${count}" aria-label="${s}: ${count} leads"></progress><strong>${count} <span class="sub small">${val ? "· " + money(val) : ""}</span></strong></div>`;
+    })
+    .join(
+      "",
+    )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div>${teamPerf}<section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
+    leads
+      .slice()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 5),
+    true,
+  )}</section>`;
 }
 function filtered() {
-  return state.leads.filter(
+  const q = query.trim().toLowerCase();
+  const list = state.leads.filter(
     (l) =>
       Boolean(l.archived) === archived &&
       (!stageFilter || l.stage === stageFilter) &&
+      (!priorityFilter || l.priority === priorityFilter) &&
       (!ownerFilter || l.ownerId === ownerFilter) &&
-      `${l.name} ${l.company} ${l.email} ${l.phone}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
+      (!q ||
+        `${l.name} ${l.company} ${l.email} ${l.phone} ${l.source || ""} ${l.nextAction || ""} ${l.tags || ""} ${l.notes || ""}`
+          .toLowerCase()
+          .includes(q)),
   );
+  list.sort((a, b) => {
+    switch (sortBy) {
+      case "value":
+        return (b.value || 0) - (a.value || 0);
+      case "followup":
+        if (!a.followUpAt && !b.followUpAt) return 0;
+        if (!a.followUpAt) return 1;
+        if (!b.followUpAt) return -1;
+        return a.followUpAt.localeCompare(b.followUpAt);
+      case "name":
+        return String(a.name).localeCompare(String(b.name));
+      case "created":
+        return String(b.createdAt || "").localeCompare(a.createdAt || "");
+      default:
+        return String(b.updatedAt || "").localeCompare(a.updatedAt || "");
+    }
+  });
+  return list;
 }
 function leadsView() {
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search name, company, email or phone…" aria-label="Search leads" value="${esc(query)}"><select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select>${state.user.role === "admin" ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select></div><section class="panel" id="lead-table">${table(filtered())}</section>`;
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search name, company, phone, tag or notes…" aria-label="Search leads" value="${esc(query)}"><select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${state.user.role === "admin" ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option><option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option><option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option></select></div><section class="panel" id="lead-table">${table(filtered())}</section>`;
 }
-function table(leads) {
+function table(leads, compact = false) {
   if (!leads.length)
     return empty(
       "No leads here yet",
       "Add a new lead or adjust your filters to get started.",
     );
-  return `<div class="tablewrap"><table><thead><tr><th>Lead / company</th><th>Stage</th><th>Value</th><th>Owner</th><th>Next follow-up</th><th>Priority</th><th>Actions</th></tr></thead><tbody>${leads.map((l) => `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || "Individual lead")}</div></div></div></td><td><span class="pill ${l.stage}">${l.stage}</span></td><td>${money(l.value)}</td><td>${esc(owner(l.ownerId))}</td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td><td><button data-lead="${l.id}">${can("editLeads") ? "Edit candidate" : "View candidate"}</button></td></tr>`).join("")}</tbody></table></div>`;
+  const totalPages = compact ? 1 : Math.max(1, Math.ceil(leads.length / PAGE_SIZE));
+  if (!compact && leadPage > totalPages) leadPage = totalPages;
+  const start = compact ? 0 : (leadPage - 1) * PAGE_SIZE;
+  const pageLeads = compact ? leads : leads.slice(start, start + PAGE_SIZE);
+  const pager =
+    !compact && leads.length > PAGE_SIZE
+      ? `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads</span><div class="actions"><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button><span class="small">Page ${leadPage} / ${totalPages}</span><button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button></div></div>`
+      : "";
+  return `<div class="tablewrap"><table><thead><tr><th>Lead / company</th><th>Stage</th><th>Value</th><th>Owner</th><th>Next follow-up</th><th>Priority</th><th>Actions</th></tr></thead><tbody>${pageLeads
+    .map((l) => {
+      const tel = telHref(l.phone);
+      const wa = waHref(l.phone);
+      const contactLinks =
+        tel || wa
+          ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">Call</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}</div>`
+          : "";
+      return `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td><span class="pill ${l.stage}">${l.stage}</span></td><td>${money(l.value)}</td><td>${esc(owner(l.ownerId))}</td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td><td><button data-lead="${l.id}">${can("editLeads") ? "Edit candidate" : "View candidate"}</button></td></tr>`;
+    })
+    .join("")}</tbody></table></div>${pager}`;
 }
 function pipeline() {
-  return `<div class="board">${state.stages
+  const q = pipelineQuery.trim().toLowerCase();
+  const visible = active().filter(
+    (l) =>
+      (!pipelineOwner || l.ownerId === pipelineOwner) &&
+      (!q ||
+        `${l.name} ${l.company} ${l.phone} ${l.email} ${l.tags || ""}`
+          .toLowerCase()
+          .includes(q)),
+  );
+  return `<div class="toolbar"><input class="search" id="pipeline-search" type="search" placeholder="Filter pipeline by name, company, phone or tag…" aria-label="Filter pipeline" value="${esc(pipelineQuery)}">${state.user.role === "admin" ? `<select id="pipeline-owner" aria-label="Filter pipeline owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${pipelineOwner === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>` : ""}</div><div class="board" id="pipeline-board">${state.stages
     .map((s) => {
-      const leads = active().filter((l) => l.stage === s);
-      return `<section class="column"><div class="columnhead"><span>${s}</span><span>${leads.length}</span></div>${leads.map((l) => `<article class="card"><span class="pill ${l.priority}">${l.priority} priority</span><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(l.name)}</button></div><div class="sub small">${esc(l.company || "Individual lead")}</div><div class="card-bottom"><strong>${money(l.value)}</strong><div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(l.name)}">${options(state.stages, l.stage)}</select></article>`).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
+      const leads = visible.filter((l) => l.stage === s);
+      const total = leads.reduce((sum, l) => sum + (l.value || 0), 0);
+      return `<section class="column" data-drop-stage="${esc(s)}"><div class="columnhead"><span>${s}</span><span>${leads.length}${total ? " · " + money(total) : ""}</span></div>${leads.map((l) => `<article class="card" draggable="${can("editLeads") ? "true" : "false"}" data-drag-lead="${l.id}"><span class="pill ${l.priority}">${l.priority} priority</span><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(l.name)}</button></div><div class="sub small">${esc(l.company || l.phone || "Individual lead")}</div><div class="card-bottom"><strong>${money(l.value)}</strong><div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(l.name)}">${options(state.stages, l.stage)}</select></article>`).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
     })
     .join("")}</div>`;
 }
 function followRow(l) {
-  return `<div class="follow-row"><div class="avatar">${initials(l.name)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub">${esc(l.nextAction || "Follow up with this lead")} · ${esc(owner(l.ownerId))}</div></div><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span></div>`;
+  const quickActions =
+    can("logActivities") || can("editLeads")
+      ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button>` : ""}</div>`
+      : "";
+  return `<div class="follow-row"><div class="avatar">${initials(l.name)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub">${esc(l.nextAction || "Follow up with this lead")} · ${esc(owner(l.ownerId))}</div></div><div class="follow-meta"><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span>${quickActions}</div></div>`;
 }
 function followups() {
   const all = pending();
-  return `<div class="grid">${[
-    ["Needs attention", all.filter(overdue)],
-    ["Coming up", all.filter((l) => !overdue(l))],
+  const overdueList = all.filter(overdue);
+  const todayList = all.filter(isDueToday);
+  const upcomingList = all.filter((l) => !overdue(l) && !isDueToday(l));
+  return `<div class="grid-three">${[
+    ["Needs attention", overdueList],
+    ["Due today", todayList],
+    ["Coming up", upcomingList],
   ]
     .map(
       ([title, list]) =>
@@ -233,7 +451,10 @@ function followups() {
     .join("")}</div>`;
 }
 const can = (key) =>
-  state.user.role === "admin" || state.user.permissions?.[key] !== false;
+  Boolean(
+    state.user &&
+    (state.user.role === "admin" || state.user.permissions?.[key] !== false),
+  );
 function team() {
   return `<div class="teamgrid">${state.users
     .map((u) => {
@@ -255,11 +476,62 @@ function bind() {
     if (!el) return;
     try {
       if (el.dataset.page) {
-        page = el.dataset.page;
-        render();
+        navigate(el.dataset.page);
+        if (page === "History") await refresh();
       } else if (el.dataset.lead) openLead(el.dataset.lead);
-      else if (el.dataset.editUser) openUser(el.dataset.editUser);
+      else if (el.dataset.leadPage) {
+        leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
+        $("#lead-table").innerHTML = table(filtered());
+      } else if (el.dataset.historyMore) {
+        historyLimit += 40;
+        render();
+      } else if (el.dataset.historyLead) {
+        const [kind, rawId] = el.dataset.historyLead.split(":");
+        const h = state.history || { calls: [], messages: [] };
+        const rec =
+          kind === "call"
+            ? h.calls.find((c) => String(c.id) === rawId)
+            : h.messages.find((m) => String(m.id) === rawId);
+        if (rec)
+          openLead(undefined, {
+            name: rec.name || rec.phone || "Imported contact",
+            phone: rec.phone || "",
+            source: kind === "call" ? "Call History" : rec.channel || "Message History",
+            notes: rec.notes || rec.transcript || rec.text || "",
+          });
+      } else if (el.dataset.quickDone) {
+        const l = state.leads.find((x) => x.id === el.dataset.quickDone);
+        if (!l) return;
+        el.disabled = true;
+        await api("/leads/" + l.id + "/activities", "POST", {
+          type: "follow-up",
+          text: l.nextAction
+            ? "Completed follow-up: " + l.nextAction
+            : "Follow-up completed",
+          completeFollowUp: true,
+          updatedAt: l.updatedAt,
+        });
+        await refresh();
+        toast("Follow-up marked complete");
+      } else if (el.dataset.quickSnooze) {
+        const l = state.leads.find((x) => x.id === el.dataset.quickSnooze);
+        if (!l) return;
+        el.disabled = true;
+        const days = Number(el.dataset.days || 1);
+        const baseTime =
+          l.followUpAt && Date.parse(l.followUpAt) > Date.now()
+            ? Date.parse(l.followUpAt)
+            : Date.now();
+        const nextFollowUp = new Date(baseTime + days * 86400000).toISOString();
+        await api("/leads/" + l.id, "PATCH", {
+          followUpAt: nextFollowUp,
+          updatedAt: l.updatedAt,
+        });
+        await refresh();
+        toast(`Follow-up rescheduled +${days}d`);
+      } else if (el.dataset.editUser) openUser(el.dataset.editUser);
       else if (el.dataset.user) {
+        el.disabled = true;
         const u = state.users.find((u) => u.id === el.dataset.user);
         await api("/users/" + u.id, "PATCH", { active: !u.active });
         await refresh();
@@ -269,13 +541,22 @@ function bind() {
           case "new":
             openLead();
             break;
+          case "import-csv":
+            openImportCsv();
+            break;
+          case "my-password":
+            openMyPassword();
+            break;
           case "refresh":
+            el.disabled = true;
             await refresh();
             toast("Workspace refreshed");
             break;
           case "logout":
+            el.disabled = true;
             await api("/logout", "POST");
             login();
+            navigate("Overview", true);
             break;
           case "add-user":
             openUser();
@@ -286,27 +567,126 @@ function bind() {
         }
     } catch (err) {
       toast(err.message);
+    } finally {
+      if (el.isConnected) el.disabled = false;
     }
   };
   $("#search")?.addEventListener("input", (e) => {
     query = e.target.value;
+    leadPage = 1;
     $("#lead-table").innerHTML = table(filtered());
   });
   $("#stage-filter")?.addEventListener("change", (e) => {
     stageFilter = e.target.value;
+    leadPage = 1;
+    $("#lead-table").innerHTML = table(filtered());
+  });
+  $("#priority-filter")?.addEventListener("change", (e) => {
+    priorityFilter = e.target.value;
+    leadPage = 1;
     $("#lead-table").innerHTML = table(filtered());
   });
   $("#owner-filter")?.addEventListener("change", (e) => {
     ownerFilter = e.target.value;
+    leadPage = 1;
     $("#lead-table").innerHTML = table(filtered());
   });
   $("#archive-filter")?.addEventListener("change", (e) => {
     archived = e.target.value === "true";
+    leadPage = 1;
     $("#lead-table").innerHTML = table(filtered());
   });
+  $("#sort-filter")?.addEventListener("change", (e) => {
+    sortBy = e.target.value;
+    leadPage = 1;
+    $("#lead-table").innerHTML = table(filtered());
+  });
+  $("#pipeline-search")?.addEventListener("input", (e) => {
+    pipelineQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const input = $("#pipeline-search");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(pos, pos);
+    }
+  });
+  $("#pipeline-owner")?.addEventListener("change", (e) => {
+    pipelineOwner = e.target.value;
+    render();
+  });
+  $("#history-search")?.addEventListener("input", (e) => {
+    historyQuery = e.target.value;
+    historyLimit = 40;
+    const pos = e.target.selectionStart;
+    render();
+    const input = $("#history-search");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(pos, pos);
+    }
+  });
+  $("#history-type")?.addEventListener("change", (e) => {
+    historyType = e.target.value;
+    historyLimit = 40;
+    render();
+  });
+
+  const board = $("#pipeline-board");
+  if (board && can("editLeads")) {
+    let draggedId = "";
+    board.addEventListener("dragstart", (e) => {
+      const card = e.target.closest("[data-drag-lead]");
+      if (!card) return;
+      draggedId = card.dataset.dragLead;
+      card.classList.add("dragging");
+      e.dataTransfer?.setData("text/plain", draggedId);
+    });
+    board.addEventListener("dragend", (e) => {
+      const card = e.target.closest("[data-drag-lead]");
+      if (card) card.classList.remove("dragging");
+      board
+        .querySelectorAll(".column.drag-over")
+        .forEach((c) => c.classList.remove("drag-over"));
+    });
+    board.addEventListener("dragover", (e) => {
+      const col = e.target.closest("[data-drop-stage]");
+      if (!col || !draggedId) return;
+      e.preventDefault();
+      col.classList.add("drag-over");
+    });
+    board.addEventListener("dragleave", (e) => {
+      const col = e.target.closest("[data-drop-stage]");
+      if (col && !col.contains(e.relatedTarget))
+        col.classList.remove("drag-over");
+    });
+    board.addEventListener("drop", async (e) => {
+      const col = e.target.closest("[data-drop-stage]");
+      if (!col) return;
+      e.preventDefault();
+      col.classList.remove("drag-over");
+      const id = draggedId || e.dataTransfer?.getData("text/plain");
+      draggedId = "";
+      const nextStage = col.dataset.dropStage;
+      const l = state.leads.find((x) => x.id === id);
+      if (!l || !nextStage || l.stage === nextStage) return;
+      try {
+        await api("/leads/" + l.id, "PATCH", {
+          stage: nextStage,
+          updatedAt: l.updatedAt,
+        });
+        await refresh();
+        toast("Pipeline updated");
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  }
+
   app.onchange = async (e) => {
     if (e.target.dataset.stage) {
       const l = state.leads.find((l) => l.id === e.target.dataset.stage);
+      e.target.disabled = true;
       try {
         await api("/leads/" + l.id, "PATCH", {
           stage: e.target.value,
@@ -317,44 +697,120 @@ function bind() {
       } catch (err) {
         e.target.value = l.stage;
         toast(err.message);
+      } finally {
+        if (e.target.isConnected) e.target.disabled = !can("editLeads");
       }
     }
   };
 }
-function field(label, name, value = "", type = "text", wide = false) {
-  return `<label class="field ${wide ? "wide" : ""}">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${name === "name" ? "required" : ""} ${type === "number" ? 'min="0" max="1000000000000" step="0.01"' : ""}></label>`;
+function field(
+  label,
+  name,
+  value = "",
+  type = "text",
+  wide = false,
+  extra = "",
+) {
+  return `<label class="field ${wide ? "wide" : ""}">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${name === "name" ? "required" : ""} ${type === "number" ? 'min="0" max="1000000000000" step="0.01"' : ""} ${extra}></label>`;
 }
 function localDate(value) {
-  if (!value) return "";
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
   const d = new Date(value);
   return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
+function localDateOnly(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  const d = new Date(value);
+  return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
 function show(html) {
+  modal.close();
   modal.innerHTML = html;
+  const heading = modal.querySelector("h1, h2");
+  heading.id = "dialog-title";
+  modal.setAttribute("aria-labelledby", heading.id);
   modal.showModal();
   modal.querySelector("[data-close]").onclick = () => modal.close();
 }
-function openLead(id) {
+function openLead(id, prefill = null) {
+  if (id && !state.leads.some((lead) => lead.id === id))
+    return toast("Lead is no longer available. Refresh the workspace.");
+  if (!id && !can("createLeads")) return toast("Lead creation is disabled");
   const l = state.leads.find((l) => l.id === id) || {
-    name: "",
+    name: prefill?.name || "",
+    company: prefill?.company || "",
+    email: prefill?.email || "",
+    phone: prefill?.phone || "",
+    source: prefill?.source || "",
+    notes: prefill?.notes || "",
     stage: "New",
     priority: "Medium",
     ownerId: state.user.id,
     value: 0,
+    tags: "",
+    lostReason: "",
+    expectedCloseAt: "",
     activities: [],
   };
+  const tel = telHref(l.phone);
+  const wa = waHref(l.phone);
+  const mail = l.email ? "mailto:" + l.email : "";
+  const quickContact =
+    id && (tel || wa || mail)
+      ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>` : ""}${mail ? `<a class="chip-link" href="${esc(mail)}">✉ Email</a>` : ""}</div>`
+      : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="lead-form"><div class="formgrid">${field("Candidate / lead name *", "name", l.name)}${field("Company", "company", l.company)}${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${field("Deal value (INR)", "value", l.value, "number")}${field("Source", "source", l.source)}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${state.user.role === "admin"
-      ? `<label class="field">Owner<select name="ownerId">${state.users
-        .filter((u) => u.active || u.id === l.ownerId)
-        .map(
-          (u) =>
-            `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
-        )
-        .join("")}</select></label>`
-      : ""
-    }${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Next action", "nextAction", l.nextAction, "text", true)}<label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${field("Candidate / lead name *", "name", l.name)}${field("Company", "company", l.company)}${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${field("Deal value (INR)", "value", l.value, "number")}${field("Source", "source", l.source, "text", false, 'list="source-list"')}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${
+      state.user.role === "admin"
+        ? `<label class="field">Owner<select name="ownerId">${state.users
+            .filter((u) => u.active || u.id === l.ownerId)
+            .map(
+              (u) =>
+                `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
+            )
+            .join("")}</select></label>`
+        : ""
+    }${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}${field("Next action", "nextAction", l.nextAction, "text", true)}<label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div><datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
+  const checkDuplicate = () => {
+    const emailVal = (
+      modal.querySelector('#lead-form [name="email"]')?.value || ""
+    )
+      .trim()
+      .toLowerCase();
+    const phoneVal = normPhone(
+      modal.querySelector('#lead-form [name="phone"]')?.value || "",
+    );
+    const matches = state.leads.filter(
+      (other) =>
+        other.id !== id &&
+        ((emailVal &&
+          String(other.email || "").toLowerCase() === emailVal) ||
+          (phoneVal && normPhone(other.phone) === phoneVal)),
+    );
+    const box = $("#dup-warning");
+    if (!box) return;
+    if (!matches.length) {
+      box.hidden = true;
+      box.textContent = "";
+    } else {
+      box.hidden = false;
+      box.textContent =
+        "Possible duplicate lead: " +
+        matches
+          .slice(0, 3)
+          .map((m) => `${m.name} (${m.stage}${m.archived ? ", archived" : ""})`)
+          .join(", ");
+    }
+  };
+  modal
+    .querySelector('#lead-form [name="email"]')
+    ?.addEventListener("input", checkDuplicate);
+  modal
+    .querySelector('#lead-form [name="phone"]')
+    ?.addEventListener("input", checkDuplicate);
+  checkDuplicate();
+
   if (id && !can("editLeads"))
     modal
       .querySelectorAll(
@@ -374,29 +830,32 @@ function openLead(id) {
     button.disabled = true;
     try {
       const b = Object.fromEntries(new FormData(e.target));
+      if (b.value === "") b.value = "0";
       b.followUpAt = b.followUpAt ? new Date(b.followUpAt).toISOString() : "";
+      b.expectedCloseAt = b.expectedCloseAt
+        ? new Date(b.expectedCloseAt + "T00:00:00").toISOString()
+        : "";
       if (id) b.updatedAt = l.updatedAt;
       await api(id ? "/leads/" + id : "/leads", id ? "PATCH" : "POST", b);
-      modal.close();
-      await refresh();
-      toast(id ? "Lead updated" : "New lead created");
+      await afterSave(id ? "Lead updated" : "New lead created");
     } catch (err) {
-      $("#form-error").textContent = err.message;
+      formError(e.target, err.message);
     } finally {
       button.disabled = false;
     }
   };
-  $("#archive")?.addEventListener("click", async () => {
+  $("#archive")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
     try {
       await api("/leads/" + id, "PATCH", {
         archived: !l.archived,
         updatedAt: l.updatedAt,
       });
-      modal.close();
-      await refresh();
-      toast(l.archived ? "Lead restored" : "Lead archived");
+      await afterSave(l.archived ? "Lead restored" : "Lead archived");
     } catch (err) {
       toast(err.message);
+    } finally {
+      if (e.target.isConnected) e.target.disabled = !can("archiveLeads");
     }
   });
   if (id)
@@ -407,11 +866,9 @@ function openLead(id) {
       try {
         const b = Object.fromEntries(new FormData(e.target));
         b.completeFollowUp = b.completeFollowUp === "on";
+        b.updatedAt = l.updatedAt;
         await api("/leads/" + id + "/activities", "POST", b);
-        modal.close();
-        await refresh();
-        openLead(id);
-        toast("Activity saved");
+        await afterSave("Activity saved", id);
       } catch (err) {
         toast(err.message);
       } finally {
@@ -419,7 +876,161 @@ function openLead(id) {
       }
     };
 }
+function parseCsvText(raw) {
+  const rows = [];
+  let row = [],
+    cell = "",
+    inQuotes = false;
+  const text = String(raw || "").replace(/^\ufeff/, "");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      if (row.some((c) => c.trim() !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== "")) rows.push(row);
+  return rows;
+}
+function openImportCsv() {
+  if (!can("createLeads")) return toast("Lead creation is disabled");
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">BULK IMPORT</div><h2>Import leads from CSV</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Upload a CSV file with headers such as <code>Name</code>, <code>Company</code>, <code>Email</code>, <code>Phone</code>, <code>Stage</code>, <code>Value</code>, <code>Priority</code>, <code>Source</code>, <code>Tags</code>, <code>Next action</code>, <code>Notes</code>.</p><form id="csv-form"><div class="formgrid"><label class="field wide">Choose CSV file<input type="file" id="csv-file" accept=".csv,text/csv"></label><label class="field wide">Or paste CSV data<textarea id="csv-text" name="csv" placeholder="Name,Company,Phone,Email,Value,Source&#10;Aarav Mehta,Acme Pvt Ltd,9876543210,aarav@acme.in,50000,Website"></textarea></label></div><label class="permission-row"><input type="checkbox" name="skipDuplicates" checked> Skip rows matching an existing email or phone number</label><div id="csv-preview" class="sub small sectiongap"></div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="primary">Import leads →</button></div></form></div>`,
+  );
+  let parsedLeads = [];
+  const updatePreview = () => {
+    const raw = $("#csv-text")?.value || "";
+    const rows = parseCsvText(raw);
+    if (rows.length < 2) {
+      parsedLeads = [];
+      $("#csv-preview").textContent = raw.trim()
+        ? "Need a header row and at least 1 data row."
+        : "";
+      return;
+    }
+    const headers = rows[0].map((h) =>
+      h.trim().toLowerCase().replace(/[^a-z0-9]/g, ""),
+    );
+    const mapCol = (keys) => headers.findIndex((h) => keys.includes(h));
+    const idx = {
+      name: mapCol(["name", "leadname", "candidatename", "clientname", "fullname"]),
+      company: mapCol(["company", "organization", "org", "business"]),
+      email: mapCol(["email", "workemail", "emailaddress"]),
+      phone: mapCol(["phone", "mobile", "phonenumber", "contact"]),
+      value: mapCol(["value", "dealvalue", "valueinr", "amount"]),
+      stage: mapCol(["stage", "status"]),
+      priority: mapCol(["priority"]),
+      source: mapCol(["source", "channel", "leadsource"]),
+      tags: mapCol(["tags", "tag"]),
+      nextAction: mapCol(["nextaction", "action"]),
+      notes: mapCol(["notes", "note", "remarks"]),
+    };
+    parsedLeads = rows
+      .slice(1)
+      .map((r) => {
+        const get = (i) => (i >= 0 ? String(r[i] ?? "").trim() : "");
+        const item = {
+          name: get(idx.name >= 0 ? idx.name : 0),
+          company: get(idx.company),
+          email: get(idx.email),
+          phone: get(idx.phone),
+          source: get(idx.source) || "CSV Import",
+          tags: get(idx.tags),
+          nextAction: get(idx.nextAction),
+          notes: get(idx.notes),
+        };
+        const val = get(idx.value).replace(/[₹,\s]/g, "");
+        if (val && Number.isFinite(Number(val))) item.value = Number(val);
+        const stg = get(idx.stage);
+        if (state.stages.includes(stg)) item.stage = stg;
+        const pri = get(idx.priority);
+        if (["Low", "Medium", "High"].includes(pri)) item.priority = pri;
+        return item;
+      })
+      .filter((x) => x.name);
+    $("#csv-preview").textContent = parsedLeads.length
+      ? `Ready to import ${parsedLeads.length} lead${parsedLeads.length === 1 ? "" : "s"}.`
+      : "No valid rows found (Name column is required).";
+  };
+  $("#csv-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $("#csv-text").value = await file.text();
+    updatePreview();
+  });
+  $("#csv-text")?.addEventListener("input", updatePreview);
+  $("#csv-form").onsubmit = async (e) => {
+    e.preventDefault();
+    updatePreview();
+    if (!parsedLeads.length)
+      return formError(e.target, "Provide a valid CSV with at least one lead.");
+    const button = e.target.querySelector("button.primary");
+    button.disabled = true;
+    try {
+      const skipDuplicates =
+        e.target.querySelector('[name="skipDuplicates"]').checked;
+      let totalCreated = 0,
+        totalSkipped = 0;
+      for (let i = 0; i < parsedLeads.length; i += 200) {
+        const res = await api("/leads/bulk", "POST", {
+          leads: parsedLeads.slice(i, i + 200),
+          skipDuplicates,
+        });
+        totalCreated += res.created || 0;
+        totalSkipped += res.skipped || 0;
+      }
+      await afterSave(
+        `Imported ${totalCreated} lead${totalCreated === 1 ? "" : "s"}${totalSkipped ? ` (${totalSkipped} duplicates skipped)` : ""}`,
+      );
+    } catch (err) {
+      formError(e.target, err.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+function openMyPassword() {
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">ACCOUNT SECURITY</div><h2>Change your password</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="my-password-form"><div class="formgrid"><label class="field wide">Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label class="field">New password (12–200 chars)<input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label><label class="field">Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label></div><p class="sub small sectiongap">Updating your password keeps this browser signed in and signs out other devices.</p><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="primary">Update password →</button></div></form></div>`,
+  );
+  $("#my-password-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const button = e.target.querySelector("button.primary");
+    button.disabled = true;
+    try {
+      const form = new FormData(e.target);
+      const newPassword = form.get("newPassword");
+      if (newPassword !== form.get("confirmPassword"))
+        throw new Error("Passwords do not match");
+      await api("/account/password", "POST", {
+        currentPassword: form.get("currentPassword"),
+        newPassword,
+      });
+      await afterSave("Password updated");
+    } catch (err) {
+      formError(e.target, err.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
 function openUser(id) {
+  if (state.user.role !== "admin") return;
   const u = state.users.find((u) => u.id === id) || {
     name: "",
     email: "",
@@ -491,10 +1102,9 @@ function openUser(id) {
         login("Your account was updated. Please sign in again.");
         return;
       }
-      await refresh();
-      toast(id ? "Account and access updated" : "Teammate added");
+      await afterSave(id ? "Account and access updated" : "Teammate added");
     } catch (err) {
-      $("#form-error").textContent = err.message;
+      formError(e.target, err.message);
     } finally {
       button.disabled = false;
     }
@@ -517,9 +1127,16 @@ function exportCsv() {
       "Phone",
       "Stage",
       "Value INR",
+      "Priority",
+      "Source",
+      "Tags",
       "Owner",
       "Follow-up",
       "Next action",
+      "Lost reason",
+      "Notes",
+      "Created At",
+      "Updated At",
     ],
     ...rows.map((l) => [
       l.name,
@@ -528,9 +1145,16 @@ function exportCsv() {
       l.phone,
       l.stage,
       l.value,
+      l.priority,
+      l.source,
+      l.tags || "",
       owner(l.ownerId),
       l.followUpAt,
       l.nextAction,
+      l.lostReason || "",
+      l.notes || "",
+      l.createdAt || "",
+      l.updatedAt || "",
     ]),
   ]
     .map((r) => r.map(quote).join(","))
@@ -545,59 +1169,98 @@ function exportCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Lead export downloaded");
 }
-refresh().catch(() => login());
+refresh().catch((err) => {
+  if (err.status !== 401) login(err.message);
+});
 
 function historyView() {
+  if (state.historyError)
+    return `<section class="panel panelbody"><p class="error" role="alert">History could not be loaded: ${esc(state.historyError)}</p><button data-action="refresh">Retry history</button></section>`;
   const h = state.history || { calls: [], messages: [] };
+  const q = historyQuery.trim().toLowerCase();
+  const match = (fields) =>
+    !q || fields.join(" ").toLowerCase().includes(q);
+  const calls = h.calls.filter((c) =>
+    match([c.name, c.phone, c.owner, c.status, c.notes, c.transcript]),
+  );
+  const messages = h.messages.filter((m) =>
+    match([m.name, m.owner, m.channel, m.sender, m.subject, m.text]),
+  );
+  const showCalls = historyType !== "messages";
+  const showMessages = historyType !== "calls";
+  const visibleCalls = calls.slice(0, historyLimit);
+  const visibleMessages = messages.slice(0, historyLimit);
+  const moreBtn =
+    (showCalls && calls.length > visibleCalls.length) ||
+    (showMessages && messages.length > visibleMessages.length)
+      ? `<div class="sectiongap"><button type="button" data-history-more="1">Show more history records</button></div>`
+      : "";
   return (
-    '<div class="grid"><section class="panel"><div class="panelhead"><h2>Call history</h2><span class="pill">' +
-    h.calls.length +
-    ' records</span></div><div class="panelbody">' +
-    (h.calls
-      .map(
-        (c) =>
-          '<div class="timeline"><strong>' +
-          esc(c.name || c.phone) +
-          '</strong> <span class="pill">' +
-          esc(c.status) +
-          "</span><div>" +
-          esc(c.direction) +
-          " · " +
-          esc(c.duration) +
-          " · " +
-          esc(c.owner) +
-          "</div><small>" +
-          esc(c.time) +
-          "</small><div>" +
-          esc(c.notes || c.transcript || "") +
-          "</div></div>",
-      )
-      .join("") ||
-      empty(
-        "No call records",
-        "Logged calls from your previous workspace appear here.",
-      )) +
-    '</div></section><section class="panel"><div class="panelhead"><h2>Message history</h2><span class="pill">' +
-    h.messages.length +
-    ' records</span></div><div class="panelbody">' +
-    (h.messages
-      .map(
-        (m) =>
-          '<div class="timeline"><strong>' +
-          esc(m.name) +
-          '</strong> <span class="pill">' +
-          esc(m.channel) +
-          "</span><div>" +
-          esc(m.subject || "") +
-          "</div><div>" +
-          esc(m.text) +
-          "</div><small>" +
-          esc(m.sender || m.owner) +
-          " · " +
-          esc(m.time) +
-          "</small></div>",
-      )
-      .join("") || empty("No messages", "Imported messages appear here.")) +
-    "</div></section></div>"
+    `<div class="toolbar"><input class="search" id="history-search" type="search" placeholder="Search calls & messages by name, phone, rep or text…" aria-label="Search history" value="${esc(historyQuery)}"><select id="history-type" aria-label="Filter history type"><option value="all" ${historyType === "all" ? "selected" : ""}>Calls & messages</option><option value="calls" ${historyType === "calls" ? "selected" : ""}>Calls only (${calls.length})</option><option value="messages" ${historyType === "messages" ? "selected" : ""}>Messages only (${messages.length})</option></select></div>` +
+    `<div class="${showCalls && showMessages ? "grid" : ""}">` +
+    (showCalls
+      ? '<section class="panel"><div class="panelhead"><h2>Call history</h2><span class="pill">' +
+        calls.length +
+        ' records</span></div><div class="panelbody">' +
+        (visibleCalls
+          .map(
+            (c) =>
+              '<div class="timeline"><div class="history-rowhead"><div><strong>' +
+              esc(c.name || c.phone) +
+              '</strong> <span class="pill">' +
+              esc(c.status) +
+              "</span></div>" +
+              (can("createLeads")
+                ? `<button type="button" class="mini-btn" data-history-lead="call:${esc(c.id)}">＋ Lead</button>`
+                : "") +
+              "</div><div>" +
+              esc(c.direction) +
+              " · " +
+              esc(c.duration) +
+              " · " +
+              esc(c.owner) +
+              "</div><small>" +
+              esc(c.time) +
+              "</small><div>" +
+              esc(c.notes || c.transcript || "") +
+              "</div></div>",
+          )
+          .join("") ||
+          empty(
+            "No call records",
+            "Logged calls from your previous workspace appear here.",
+          )) +
+        "</div></section>"
+      : "") +
+    (showMessages
+      ? '<section class="panel"><div class="panelhead"><h2>Message history</h2><span class="pill">' +
+        messages.length +
+        ' records</span></div><div class="panelbody">' +
+        (visibleMessages
+          .map(
+            (m) =>
+              '<div class="timeline"><div class="history-rowhead"><div><strong>' +
+              esc(m.name) +
+              '</strong> <span class="pill">' +
+              esc(m.channel) +
+              "</span></div>" +
+              (can("createLeads")
+                ? `<button type="button" class="mini-btn" data-history-lead="msg:${esc(m.id)}">＋ Lead</button>`
+                : "") +
+              "</div><div>" +
+              esc(m.subject || "") +
+              "</div><div>" +
+              esc(m.text) +
+              "</div><small>" +
+              esc(m.sender || m.owner) +
+              " · " +
+              esc(m.time) +
+              "</small></div>",
+          )
+          .join("") || empty("No messages", "Imported messages appear here.")) +
+        "</div></section>"
+      : "") +
+    "</div>" +
+    moreBtn
   );
 }
