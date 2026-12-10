@@ -64,13 +64,26 @@ async function api(url, method = "GET", data) {
   try {
     result = JSON.parse(raw);
   } catch {
-    result = { error: r.ok ? "Invalid server response" : "Server error (" + r.status + "). Please try again." };
+    result = {
+      error: r.ok
+        ? "Invalid server response"
+        : "Server error (" + r.status + "). Please try again.",
+    };
   }
+  if (!r.ok) {
+    if (r.status === 401 && url != "/login") login();
+    throw new Error(result.error || "Request failed");
+  }
+  return result;
 }
 async function refresh() {
-  state = await api("/workspace");
-  const history = await api("/history");
-  state.history = history;
+  const ws = await api("/workspace");
+  if (!ws || !ws.user) throw new Error("Could not load workspace");
+  let history = { calls: [], messages: [] };
+  try {
+    history = await api("/history");
+  } catch {}
+  state = { ...ws, history };
   render();
 }
 const options = (values, current) =>
