@@ -1439,6 +1439,34 @@ button.pw-toggle:hover,
   color: var(--green);
   background: #edf1e5;
 }
+.lead-count-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: #fbfcf8;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.lead-count-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.owner-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.owner-chip.active {
+  background: var(--green);
+  color: #fff;
+  border-color: var(--green);
+}
 .cf-box input {
   flex: 1;
   min-width: 180px;

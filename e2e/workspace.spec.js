@@ -494,5 +494,10 @@ test("password eye toggle and delete button in edit lead work", async ({
   await editDialog.getByRole("button", { name: "Confirm delete" }).click();
   await expect(editDialog).not.toBeVisible();
   await expect(page.locator("#lead-table")).not.toContainText("Lead To Delete Permanently");
+
+  // Verify live total lead count bar and owner chip filtering
+  await expect(page.locator("#lead-count-bar")).toContainText("Total leads:");
+  await page.locator("#lead-count-bar").getByRole("button", { name: /^Test Sales \(/ }).click();
+  await expect(page.locator("#lead-count-bar")).toContainText("Total leads for Test Sales:");
   expect(errors).toEqual([]);
 });

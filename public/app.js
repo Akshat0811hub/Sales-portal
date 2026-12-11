@@ -630,6 +630,7 @@ function render() {
   const admin = state.user.role === "admin",
     activeLeads = active(),
     serviceCounts = {
+      Leads: activeLeads.length,
       Recruitment: activeLeads.filter((l) => l.service === "Recruitment").length,
       BGV: activeLeads.filter((l) => l.service === "BGV").length,
     },
@@ -697,7 +698,7 @@ function overview() {
     due = pending().filter(overdue);
 
   const teamPerf = admin
-    ? `<section class="panel sectiongap"><div class="panelhead"><h2>Team performance</h2><span class="sub">${state.storage ? esc(state.storage.limitLabel) + " · " + esc(formatBytes(state.storage.approxBytes)) + " used" : "Active pipeline by teammate"}</span></div><div class="tablewrap"><table><thead><tr><th>Teammate</th><th>Open leads</th><th>Open pipeline</th><th>Won deals</th><th>Won revenue</th><th>Overdue</th></tr></thead><tbody>${state.users
+    ? `<section class="panel sectiongap"><div class="panelhead"><h2>Team performance</h2><span class="sub">${state.storage ? esc(state.storage.limitLabel) + " · " + esc(formatBytes(state.storage.approxBytes)) + " used" : "Active pipeline by teammate"}</span></div><div class="tablewrap"><table><thead><tr><th>Teammate</th><th>Total leads</th><th>Open leads</th><th>Open pipeline</th><th>Won deals</th><th>Won revenue</th><th>Overdue</th></tr></thead><tbody>${state.users
         .filter((u) => u.active)
         .map((u) => {
           const mine = leads.filter((l) => l.ownerId === u.id);
@@ -706,7 +707,7 @@ function overview() {
           );
           const myWon = mine.filter((l) => l.stage === "Won");
           const myOverdue = myOpen.filter(overdue);
-          return `<tr><td><strong>${esc(u.name)}</strong> <span class="sub small">${esc(u.role)}</span></td><td>${myOpen.length}</td><td>${money(myOpen.reduce((s, l) => s + (l.value || 0), 0))}</td><td>${myWon.length}</td><td>${money(myWon.reduce((s, l) => s + (l.value || 0), 0))}</td><td><span class="${myOverdue.length ? "pill overdue" : "pill"}">${myOverdue.length}</span></td></tr>`;
+          return `<tr><td><strong>${esc(u.name)}</strong> <span class="sub small">${esc(u.role)}</span></td><td><strong>${mine.length}</strong></td><td>${myOpen.length}</td><td>${money(myOpen.reduce((s, l) => s + (l.value || 0), 0))}</td><td>${myWon.length}</td><td>${money(myWon.reduce((s, l) => s + (l.value || 0), 0))}</td><td><span class="${myOverdue.length ? "pill overdue" : "pill"}">${myOverdue.length}</span></td></tr>`;
         })
         .join("")}</tbody></table></div></section>`
     : "";
@@ -809,8 +810,41 @@ function filtered(forced = "") {
   });
   return list;
 }
+function leadCountHtml(leads, forced = "") {
+  const admin = isAdmin();
+  const activeService = forced || serviceFilter;
+  const scopeLeads = state.leads.filter(
+    (l) =>
+      Boolean(l.archived) === archived &&
+      (!activeService || l.service === activeService),
+  );
+  const rec = leads.filter((l) => l.service === "Recruitment").length;
+  const bgv = leads.filter((l) => l.service === "BGV").length;
+  const selectedOwnerName = ownerFilter ? owner(ownerFilter) : "";
+  const heading = selectedOwnerName
+    ? `Total leads for ${esc(selectedOwnerName)}: <strong>${leads.length}</strong>`
+    : `Total leads: <strong>${leads.length}</strong>`;
+  const ownerChips = admin
+    ? `<div class="owner-chips"><button type="button" class="mini-btn owner-chip ${!ownerFilter ? "active" : ""}" data-owner-chip="">All (${scopeLeads.length})</button>${state.users
+        .filter((u) => u.active || u.id === ownerFilter || scopeLeads.some((l) => l.ownerId === u.id))
+        .map((u) => {
+          const cnt = scopeLeads.filter((l) => l.ownerId === u.id).length;
+          return `<button type="button" class="mini-btn owner-chip ${ownerFilter === u.id ? "active" : ""}" data-owner-chip="${esc(u.id)}">${esc(u.name)} (${cnt})</button>`;
+        })
+        .join("")}</div>`
+    : "";
+  return `<div class="lead-count-top"><span>${heading} <span class="sub small">(${archived ? "Archived" : "Active"} · Recruitment: ${rec} · BGV: ${bgv})</span></span></div>${ownerChips}`;
+}
+function refreshLeadList() {
+  const forced = forcedService();
+  const list = filtered(forced);
+  if ($("#lead-count-bar"))
+    $("#lead-count-bar").innerHTML = leadCountHtml(list, forced);
+  if ($("#lead-table")) $("#lead-table").innerHTML = table(list);
+}
 function leadsView(forced = "") {
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><section class="panel" id="lead-table">${table(filtered(forced))}</section>`;
+  const list = filtered(forced);
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><div class="lead-count-bar" id="lead-count-bar">${leadCountHtml(list, forced)}</div><section class="panel" id="lead-table">${table(list)}</section>`;
 }
 function table(leads, compact = false) {
   if (!leads.length)
@@ -923,6 +957,11 @@ function bind() {
       } else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
         $("#lead-table").innerHTML = table(filtered(forcedService()));
+      } else if (el.dataset.ownerChip !== undefined) {
+        ownerFilter = el.dataset.ownerChip;
+        leadPage = 1;
+        if ($("#owner-filter")) $("#owner-filter").value = ownerFilter;
+        refreshLeadList();
       } else if (el.dataset.quickDone) {
         const l = state.leads.find((x) => x.id === el.dataset.quickDone);
         if (!l) return;
@@ -1030,37 +1069,37 @@ function bind() {
   $("#search")?.addEventListener("input", (e) => {
     query = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#service-filter")?.addEventListener("change", (e) => {
     serviceFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#stage-filter")?.addEventListener("change", (e) => {
     stageFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#priority-filter")?.addEventListener("change", (e) => {
     priorityFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#owner-filter")?.addEventListener("change", (e) => {
     ownerFilter = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#archive-filter")?.addEventListener("change", (e) => {
     archived = e.target.value === "true";
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#sort-filter")?.addEventListener("change", (e) => {
     sortBy = e.target.value;
     leadPage = 1;
-    $("#lead-table").innerHTML = table(filtered(forcedService()));
+    refreshLeadList();
   });
   $("#pipeline-search")?.addEventListener("input", (e) => {
     pipelineQuery = e.target.value;
