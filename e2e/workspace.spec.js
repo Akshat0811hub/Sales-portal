@@ -501,3 +501,56 @@ test("password eye toggle and delete button in edit lead work", async ({
   await expect(page.locator("#lead-count-bar")).toContainText("Total leads for Test Sales:");
   expect(errors).toEqual([]);
 });
+
+test("optional contact person and full lead field customization (add, rename, mandatory, remove)", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/leads");
+
+  // Create lead without filling Contact person
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Company", { exact: true }).fill("No Contact Corp");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.locator("#lead-table")).toContainText("No Contact Corp");
+
+  // Customize standard + custom fields
+  await page.getByRole("button", { name: /Fields/ }).click();
+  const dialog = page.getByRole("dialog");
+  const companyRow = dialog.locator('[data-std-row="company"]');
+  await companyRow.locator(".cf-name-input").fill("Client Org");
+  await companyRow.getByLabel("Mandatory").check();
+  await dialog.locator('[data-std-row="source"]').getByRole("button", { name: "Delete" }).click();
+  await dialog.getByRole("button", { name: "Save field settings" }).click();
+  await expect(dialog).not.toBeVisible();
+
+  // Add a mandatory custom field then rename it
+  await page.getByRole("button", { name: /Fields/ }).click();
+  await dialog.getByLabel("New custom field name").fill("Budget");
+  await dialog.locator("#new-custom-field-form").getByLabel("Mandatory").check();
+  await dialog.locator("#new-custom-field-form").getByRole("button", { name: /Add/ }).click();
+
+  const cfRow = dialog.locator("#cf-mgr-list [data-cf-row]").last();
+  await expect(cfRow.locator(".cf-name-input")).toHaveValue("Budget");
+  await cfRow.locator(".cf-name-input").fill("Est Budget");
+  await cfRow.getByRole("button", { name: "Save" }).click();
+  await expect(
+    dialog.locator("#cf-mgr-list [data-cf-row]").last().locator(".cf-name-input"),
+  ).toHaveValue("Est Budget");
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+
+  // Open New lead and confirm Client Org *, hidden Source, and Est Budget * appear cleanly
+  await page.getByRole("button", { name: "New lead" }).click();
+  const leadDialog = page.getByRole("dialog");
+  await expect(leadDialog.getByLabel("Client Org *")).toBeVisible();
+  await expect(leadDialog.getByLabel("Est Budget *")).toBeVisible();
+  await expect(leadDialog.locator('[name="source"]')).toHaveCount(0);
+  await leadDialog.getByLabel("Client Org *").fill("Customized Lead Ltd");
+  await leadDialog.getByLabel("Est Budget *").fill("50000");
+  await leadDialog.getByRole("button", { name: "Create lead" }).click();
+  await expect(leadDialog).not.toBeVisible();
+  await expect(page.locator("#lead-table")).toContainText("Customized Lead Ltd");
+  expect(errors).toEqual([]);
+});

@@ -1,7 +1,7 @@
 const $ = (s) => document.querySelector(s),
   app = $("#app"),
   modal = $("#modal");
-let state = { leads: [], users: [], stages: [], audit: [], customFields: [] },
+let state = { leads: [], users: [], stages: [], audit: [], fieldConfig: [], customFields: [] },
   page = CRM_ROUTES.pageFor(location.pathname) || "Overview",
   query = "",
   stageFilter = "",
@@ -20,6 +20,37 @@ let sessionEpoch = 0,
   notifInterval = null,
   pollInterval = null;
 const isAdmin = () => state.user?.role === "admin";
+const DEFAULT_FIELDS = [
+  { key: "name", label: "Contact person", required: false, hidden: false },
+  { key: "company", label: "Company", required: false, hidden: false },
+  { key: "service", label: "Service", required: false, hidden: false },
+  { key: "email", label: "Email", required: false, hidden: false },
+  { key: "phone", label: "Phone", required: false, hidden: false },
+  { key: "value", label: "Deal value (INR)", required: false, hidden: false, adminOnly: true },
+  { key: "source", label: "Source", required: false, hidden: false },
+  { key: "stage", label: "Stage", required: false, hidden: false },
+  { key: "priority", label: "Priority", required: false, hidden: false },
+  { key: "ownerId", label: "Owner", required: false, hidden: false, adminOnly: true },
+  { key: "createdAt", label: "Lead created (optional, your local time)", required: false, hidden: false },
+  { key: "followUpAt", label: "Next follow-up (your local time)", required: false, hidden: false },
+  { key: "expectedCloseAt", label: "Target close date", required: false, hidden: false },
+  { key: "tags", label: "Tags (comma separated)", required: false, hidden: false },
+  { key: "lostReason", label: "Lost reason (if Lost)", required: false, hidden: false },
+  { key: "notes", label: "Notes", required: false, hidden: false },
+];
+const fieldCfg = (key) =>
+  (state.fieldConfig && state.fieldConfig.length
+    ? state.fieldConfig
+    : DEFAULT_FIELDS
+  ).find((f) => f.key === key) || {
+    key,
+    label: key,
+    required: false,
+    hidden: false,
+  };
+const fieldLabel = (key) => fieldCfg(key).label;
+const leadTitle = (l) =>
+  String(l?.name || l?.company || l?.email || l?.phone || "Unnamed lead");
 
 const esc = (v) =>
   String(v ?? "").replace(
@@ -270,7 +301,7 @@ function showAlertBanner(item) {
   const banner = $("#alert-banner");
   if (!banner || !state.user) return;
   const l = item.lead;
-  banner.innerHTML = `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(l.name)}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
+  banner.innerHTML = `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
   banner.hidden = false;
   $("#alert-banner-close").onclick = () => {
     const ack = readNotifSet("orbit_notif_ack");
@@ -652,7 +683,7 @@ function render() {
   const storagePill = storageInfo
     ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
     : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
 }
@@ -853,7 +884,9 @@ function table(leads, compact = false) {
       "Add a new lead or adjust your filters to get started.",
     );
   const admin = isAdmin();
-  const customCols = compact ? [] : state.customFields || [];
+  const customCols = compact
+    ? []
+    : (state.customFields || []).filter((cf) => !cf.hidden);
   const totalPages = compact ? 1 : Math.max(1, Math.ceil(leads.length / PAGE_SIZE));
   if (!compact && leadPage > totalPages) leadPage = totalPages;
   const start = compact ? 0 : (leadPage - 1) * PAGE_SIZE;
@@ -862,15 +895,16 @@ function table(leads, compact = false) {
     !compact && leads.length > PAGE_SIZE
       ? `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads</span><div class="actions"><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button><span class="small">Page ${leadPage} / ${totalPages}</span><button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button></div></div>`
       : "";
-  return `<div class="tablewrap"><table><thead><tr><th>Contact person / company</th><th>Service</th><th>Stage</th>${admin ? "<th>Value</th>" : ""}<th>Owner</th><th>Created</th><th>Next follow-up</th><th>Priority</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
+  return `<div class="tablewrap"><table><thead><tr><th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
     .map((l) => {
       const tel = telHref(l.phone);
       const wa = waHref(l.phone);
+      const title = leadTitle(l);
       const contactLinks =
         tel || wa
           ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">Call</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}</div>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
+      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -891,7 +925,7 @@ function pipeline() {
       const total = admin
         ? leads.reduce((sum, l) => sum + (l.value || 0), 0)
         : 0;
-      return `<section class="column" data-drop-stage="${esc(s)}"><div class="columnhead"><span>${s}</span><span>${leads.length}${admin && total ? " · " + money(total) : ""}</span></div>${leads.map((l) => `<article class="card" draggable="${can("editLeads") ? "true" : "false"}" data-drag-lead="${l.id}"><div class="card-pills"><span class="pill ${l.priority}">${l.priority} priority</span>${l.service ? `<span class="pill">${esc(l.service)}</span>` : ""}</div><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(l.name)}</button></div><div class="sub small">${esc(l.company || l.phone || "Individual lead")}</div><div class="sub small card-created">Created ${esc(date(l.createdAt))}</div><div class="card-bottom">${admin ? `<strong>${money(l.value)}</strong>` : `<span class="sub small">${esc(owner(l.ownerId))}</span>`}<div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(l.name)}">${options(state.stages, l.stage)}</select></article>`).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
+      return `<section class="column" data-drop-stage="${esc(s)}"><div class="columnhead"><span>${s}</span><span>${leads.length}${admin && total ? " · " + money(total) : ""}</span></div>${leads.map((l) => `<article class="card" draggable="${can("editLeads") ? "true" : "false"}" data-drag-lead="${l.id}"><div class="card-pills"><span class="pill ${l.priority}">${l.priority} priority</span>${l.service ? `<span class="pill">${esc(l.service)}</span>` : ""}</div><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(leadTitle(l))}</button></div><div class="sub small">${esc(l.company || l.phone || "Individual lead")}</div><div class="sub small card-created">Created ${esc(date(l.createdAt))}</div><div class="card-bottom">${admin ? `<strong>${money(l.value)}</strong>` : `<span class="sub small">${esc(owner(l.ownerId))}</span>`}<div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(leadTitle(l))}">${options(state.stages, l.stage)}</select></article>`).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
     })
     .join("")}</div>`;
 }
@@ -900,7 +934,8 @@ function followRow(l) {
     can("logActivities") || can("editLeads")
       ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button>` : ""}</div>`
       : "";
-  return `<div class="follow-row"><div class="avatar">${initials(l.name)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub">${esc(l.company || l.service || "Follow-up scheduled")} · ${esc(owner(l.ownerId))}</div></div><div class="follow-meta"><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span>${quickActions}</div></div>`;
+  const title = leadTitle(l);
+  return `<div class="follow-row"><div class="avatar">${initials(title)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub">${esc(l.company || l.service || "Follow-up scheduled")} · ${esc(owner(l.ownerId))}</div></div><div class="follow-meta"><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span>${quickActions}</div></div>`;
 }
 function followups() {
   const all = pending();
@@ -1004,6 +1039,9 @@ function bind() {
             break;
           case "import-csv":
             openImportCsv();
+            break;
+          case "customize-fields":
+            openCustomizeFields();
             break;
           case "notifications":
             notifOpen = !notifOpen;
@@ -1194,8 +1232,9 @@ function field(
   type = "text",
   wide = false,
   extra = "",
+  isRequired = false,
 ) {
-  return `<label class="field ${wide ? "wide" : ""}">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${name === "name" ? "required" : ""} ${type === "number" ? 'min="0" max="1000000000000" step="0.01"' : ""} ${extra}></label>`;
+  return `<label class="field ${wide ? "wide" : ""}">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${isRequired ? "required" : ""} ${type === "number" ? 'min="0" max="1000000000000" step="0.01"' : ""} ${extra}></label>`;
 }
 function localDate(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return "";
@@ -1219,11 +1258,166 @@ function show(html) {
 }
 function customFieldHtml(cf, value = "", allowDelete = false) {
   const inputId = "cf_input_" + cf.id;
+  const req = Boolean(cf.required);
+  const labelText = esc(cf.label) + (req ? " *" : "");
   const input =
     cf.type === "textarea"
-      ? `<textarea id="${esc(inputId)}" name="cf_${esc(cf.id)}">${esc(value)}</textarea>`
-      : `<input id="${esc(inputId)}" name="cf_${esc(cf.id)}" type="${cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}" value="${esc(value)}">`;
-  return `<div class="field ${cf.type === "textarea" ? "wide" : ""}" data-cf-field="${esc(cf.id)}"><div class="cf-labelrow"><label for="${esc(inputId)}">${esc(cf.label)}</label>${allowDelete ? `<button type="button" class="cf-remove" data-remove-cf="${esc(cf.id)}" aria-label="Remove ${esc(cf.label)}" title="Remove field from workspace">✕</button>` : ""}</div>${input}</div>`;
+      ? `<textarea id="${esc(inputId)}" name="cf_${esc(cf.id)}" ${req ? "required" : ""}>${esc(value)}</textarea>`
+      : `<input id="${esc(inputId)}" name="cf_${esc(cf.id)}" type="${cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}" value="${esc(value)}" ${req ? "required" : ""}>`;
+  return `<div class="field ${cf.type === "textarea" ? "wide" : ""}" data-cf-field="${esc(cf.id)}"><div class="cf-labelrow"><label for="${esc(inputId)}">${labelText}</label>${allowDelete ? `<button type="button" class="cf-remove" data-remove-cf="${esc(cf.id)}" aria-label="Remove ${esc(cf.label)}" title="Remove field from workspace">✕</button>` : ""}</div>${input}</div>`;
+}
+function openCustomizeFields(reopenLeadId = null) {
+  if (!can("createLeads") && !can("editLeads"))
+    return toast("Field customization disabled");
+  const admin = isAdmin();
+  const stdFields = (
+    state.fieldConfig && state.fieldConfig.length
+      ? state.fieldConfig
+      : DEFAULT_FIELDS
+  ).filter((f) => admin || !f.adminOnly);
+  const customList = state.customFields || [];
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">FORM BUILDER</div><h2>Customize lead fields</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Rename fields, set which ones are Mandatory or Optional, or remove/restore fields across the workspace.</p><form id="std-fields-form" class="sectiongap"><h2>Standard lead fields</h2><div class="cf-admin-list">${stdFields
+      .map(
+        (f) =>
+          `<div class="cf-admin-row ${f.hidden ? "is-hidden" : ""}" data-std-row="${esc(f.key)}"><input class="cf-name-input" name="label_${esc(f.key)}" value="${esc(f.label)}" maxlength="80" required aria-label="Field name for ${esc(f.key)}"><label class="cf-chk"><input type="checkbox" name="req_${esc(f.key)}" ${f.required ? "checked" : ""} ${f.hidden ? "disabled" : ""}> Mandatory</label><input type="hidden" name="hid_${esc(f.key)}" value="${f.hidden ? "1" : "0"}"><button type="button" class="mini-btn ${f.hidden ? "" : "danger"}" data-toggle-std="${esc(f.key)}">${f.hidden ? "Restore" : "Delete"}</button></div>`,
+      )
+      .join(
+        "",
+      )}</div><p class="error" id="std-fields-error" role="alert"></p><div class="modalfoot">${reopenLeadId !== null ? '<button type="button" id="back-to-lead-btn">← Back to lead</button>' : "<span></span>"}<button class="primary">Save field settings →</button></div></form><div class="sectiongap"><h2>Your custom fields</h2><form id="new-custom-field-form" class="cf-box"><input type="text" id="cf-mgr-label" maxlength="60" required placeholder="Add new field (e.g. Budget, City)" aria-label="New custom field name"><select id="cf-mgr-type" aria-label="New custom field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="cf-mgr-req"> Mandatory</label><button class="primary mini-btn">＋ Add</button></form><div class="cf-admin-list sectiongap" id="cf-mgr-list">${
+      customList.length
+        ? customList
+            .map(
+              (cf) =>
+                `<div class="cf-admin-row ${cf.hidden ? "is-hidden" : ""}" data-cf-row="${esc(cf.id)}"><input class="cf-name-input" value="${esc(cf.label)}" maxlength="60" aria-label="Rename ${esc(cf.label)}"><span class="pill">${esc(cf.type)}</span><label class="cf-chk"><input type="checkbox" class="cf-req-input" ${cf.required ? "checked" : ""}> Mandatory</label><button type="button" class="mini-btn" data-save-cf="${esc(cf.id)}">Save</button>${admin ? `<button type="button" class="mini-btn danger" data-del-cf="${esc(cf.id)}">Delete</button>` : `<button type="button" class="mini-btn ${cf.hidden ? "" : "danger"}" data-hide-cf="${esc(cf.id)}">${cf.hidden ? "Restore" : "Remove"}</button>`}</div>`,
+            )
+            .join("")
+        : '<p class="sub small">No custom fields added yet.</p>'
+    }</div></div></div>`,
+  );
+  modal.querySelectorAll("[data-toggle-std]").forEach((btn) => {
+    btn.onclick = () => {
+      const key = btn.dataset.toggleStd;
+      const row = modal.querySelector(`[data-std-row="${key}"]`);
+      const hid = row?.querySelector(`[name="hid_${key}"]`);
+      const reqChk = row?.querySelector(`[name="req_${key}"]`);
+      if (!row || !hid) return;
+      const willHide = hid.value !== "1";
+      hid.value = willHide ? "1" : "0";
+      row.classList.toggle("is-hidden", willHide);
+      if (reqChk) {
+        if (willHide) reqChk.checked = false;
+        reqChk.disabled = willHide;
+      }
+      btn.textContent = willHide ? "Restore" : "Delete";
+      btn.classList.toggle("danger", !willHide);
+    };
+  });
+  $("#back-to-lead-btn")?.addEventListener("click", () => {
+    openLead(reopenLeadId === "new" ? undefined : reopenLeadId);
+  });
+  $("#std-fields-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const button = e.target.querySelector("button.primary");
+    button.disabled = true;
+    if ($("#std-fields-error")) $("#std-fields-error").textContent = "";
+    try {
+      const form = new FormData(e.target);
+      const fields = stdFields.map((f) => ({
+        key: f.key,
+        label: String(form.get("label_" + f.key) || "").trim(),
+        required: form.get("req_" + f.key) === "on",
+        hidden: form.get("hid_" + f.key) === "1",
+      }));
+      const res = await api("/field-config", "PATCH", { fields });
+      state.fieldConfig = res.fieldConfig || [];
+      if (reopenLeadId !== null) {
+        render();
+        openLead(reopenLeadId === "new" ? undefined : reopenLeadId);
+      } else {
+        await afterSave("Lead field settings saved");
+      }
+    } catch (err) {
+      if ($("#std-fields-error"))
+        $("#std-fields-error").textContent = err.message;
+      else toast(err.message);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  };
+  $("#new-custom-field-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button");
+    btn.disabled = true;
+    try {
+      const label = $("#cf-mgr-label").value.trim();
+      const type = $("#cf-mgr-type").value;
+      const required = $("#cf-mgr-req").checked;
+      const res = await api("/custom-fields", "POST", { label, type, required });
+      state.customFields = res.customFields || [];
+      toast(`Added "${res.field.label}"`);
+      if (state.user) render();
+      openCustomizeFields(reopenLeadId);
+    } catch (err) {
+      toast(err.message);
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
+  $("#cf-mgr-list").onclick = async (e) => {
+    const saveBtn = e.target.closest("[data-save-cf]");
+    const delBtn = e.target.closest("[data-del-cf]");
+    const hideBtn = e.target.closest("[data-hide-cf]");
+    if (saveBtn) {
+      const cfId = saveBtn.dataset.saveCf;
+      const row = saveBtn.closest("[data-cf-row]");
+      const label = row.querySelector(".cf-name-input").value.trim();
+      const required = row.querySelector(".cf-req-input").checked;
+      saveBtn.disabled = true;
+      try {
+        const res = await api("/custom-fields/" + cfId, "PATCH", {
+          label,
+          required,
+        });
+        state.customFields = res.customFields || [];
+        toast(`Saved "${label}"`);
+        if (state.user) render();
+        openCustomizeFields(reopenLeadId);
+      } catch (err) {
+        toast(err.message);
+        if (saveBtn.isConnected) saveBtn.disabled = false;
+      }
+    } else if (delBtn) {
+      const cfId = delBtn.dataset.delCf;
+      delBtn.disabled = true;
+      try {
+        const res = await api("/custom-fields/" + cfId, "DELETE");
+        state.customFields = res.customFields || [];
+        toast("Custom field deleted");
+        if (state.user) render();
+        openCustomizeFields(reopenLeadId);
+      } catch (err) {
+        toast(err.message);
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    } else if (hideBtn) {
+      const cfId = hideBtn.dataset.hideCf;
+      const row = hideBtn.closest("[data-cf-row]");
+      const isHidden = row.classList.contains("is-hidden");
+      hideBtn.disabled = true;
+      try {
+        const res = await api("/custom-fields/" + cfId, "PATCH", {
+          hidden: !isHidden,
+        });
+        state.customFields = res.customFields || [];
+        toast(isHidden ? "Custom field restored" : "Custom field removed");
+        if (state.user) render();
+        openCustomizeFields(reopenLeadId);
+      } catch (err) {
+        toast(err.message);
+        if (hideBtn.isConnected) hideBtn.disabled = false;
+      }
+    }
+  };
 }
 function openLead(id, prefill = null) {
   if (id && !state.leads.some((lead) => lead.id === id))
@@ -1262,23 +1456,49 @@ function openLead(id, prefill = null) {
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}</div>`
     : "";
   const cfHtml = (state.customFields || [])
+    .filter((cf) => !cf.hidden)
     .map((cf) => customFieldHtml(cf, l.customFields?.[cf.id] || "", admin))
     .join("");
+  const renderInput = (key, value, type = "text", wide = false, extra = "") => {
+    const cfg = fieldCfg(key);
+    if (cfg.hidden) return "";
+    return field(
+      esc(cfg.label) + (cfg.required ? " *" : ""),
+      key,
+      value,
+      type,
+      wide,
+      extra,
+      cfg.required,
+    );
+  };
+  const renderSelect = (key, innerHtml) => {
+    const cfg = fieldCfg(key);
+    if (cfg.hidden) return "";
+    return `<label class="field">${esc(cfg.label) + (cfg.required ? " *" : "")}<select name="${esc(key)}" ${cfg.required ? "required" : ""}>${innerHtml}</select></label>`;
+  };
+  const notesCfg = fieldCfg("notes");
+  const notesHtml = notesCfg.hidden
+    ? ""
+    : `<label class="field wide">${esc(notesCfg.label) + (notesCfg.required ? " *" : "")}<textarea name="notes" ${notesCfg.required ? "required" : ""}>${esc(l.notes)}</textarea></label>`;
   const addFieldBox = canModifyLead
-    ? `<div class="cf-builder"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
+    ? `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="customize-fields-btn">⚙ Customize fields</button></div><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="new-cf-required"> Mandatory</label><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${field("Contact person *", "name", l.name)}${field("Company", "company", l.company)}<label class="field">Service<select name="service"><option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}</select></label>${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${admin ? field("Deal value (INR)", "value", l.value, "number") : ""}${field("Source", "source", l.source, "text", false, 'list="source-list"')}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderInput("source", l.source, "text", false, 'list="source-list"')}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
       admin
-        ? `<label class="field">Owner<select name="ownerId">${state.users
-            .filter((u) => u.active || u.id === l.ownerId)
-            .map(
-              (u) =>
-                `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
-            )
-            .join("")}</select></label>`
+        ? renderSelect(
+            "ownerId",
+            state.users
+              .filter((u) => u.active || u.id === l.ownerId)
+              .map(
+                (u) =>
+                  `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
+              )
+              .join(""),
+          )
         : ""
-    }${field("Lead created (optional, your local time)", "createdAt", initialCreatedLocal, "datetime-local")}${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div><label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div>${addFieldBox}<datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    }${renderInput("createdAt", initialCreatedLocal, "datetime-local")}${renderInput("followUpAt", localDate(l.followUpAt), "datetime-local")}${renderInput("expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${renderInput("tags", l.tags || "")}${renderInput("lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div>${notesHtml}</div>${addFieldBox}<datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
   let cfDirty = false;
   modal.addEventListener(
@@ -1288,6 +1508,9 @@ function openLead(id, prefill = null) {
     },
     { once: true },
   );
+  $("#customize-fields-btn")?.addEventListener("click", () => {
+    openCustomizeFields(id || "new");
+  });
   $("#add-cf-toggle")?.addEventListener("click", () => {
     const box = $("#add-cf-box");
     if (!box) return;
@@ -1297,10 +1520,12 @@ function openLead(id, prefill = null) {
   $("#cancel-cf-btn")?.addEventListener("click", () => {
     if ($("#add-cf-box")) $("#add-cf-box").hidden = true;
     if ($("#new-cf-label")) $("#new-cf-label").value = "";
+    if ($("#new-cf-required")) $("#new-cf-required").checked = false;
   });
   $("#save-cf-btn")?.addEventListener("click", async (e) => {
     const labelInput = $("#new-cf-label");
     const typeSelect = $("#new-cf-type");
+    const reqCheck = $("#new-cf-required");
     const label = (labelInput?.value || "").trim();
     if (!label) {
       formError($("#lead-form"), "Enter a name for the new field");
@@ -1312,6 +1537,7 @@ function openLead(id, prefill = null) {
       const res = await api("/custom-fields", "POST", {
         label,
         type: typeSelect?.value || "text",
+        required: Boolean(reqCheck?.checked),
       });
       state.customFields = res.customFields || [];
       cfDirty = true;
@@ -1320,6 +1546,7 @@ function openLead(id, prefill = null) {
         customFieldHtml(res.field, "", admin),
       );
       if (labelInput) labelInput.value = "";
+      if (reqCheck) reqCheck.checked = false;
       if ($("#add-cf-box")) $("#add-cf-box").hidden = true;
       if ($("#form-error")) $("#form-error").textContent = "";
       toast(`Added "${res.field.label}" to all leads`);
@@ -1372,7 +1599,7 @@ function openLead(id, prefill = null) {
         "Possible duplicate lead: " +
         matches
           .slice(0, 3)
-          .map((m) => `${m.name} (${m.stage}${m.archived ? ", archived" : ""})`)
+          .map((m) => `${leadTitle(m)} (${m.stage}${m.archived ? ", archived" : ""})`)
           .join(", ");
     }
   };
@@ -1414,7 +1641,7 @@ function openLead(id, prefill = null) {
         }
       }
       if (Object.keys(customFields).length) b.customFields = customFields;
-      if (b.value === "") b.value = "0";
+      if (b.value === "" && !fieldCfg("value").required) b.value = "0";
       if (id && b.createdAt === initialCreatedLocal) {
         delete b.createdAt;
       } else {
@@ -1755,7 +1982,7 @@ function openUser(id) {
     ? `<div class="danger-box sectiongap"><h2>Delete account</h2><p class="sub">Permanently removes ${esc(u.name)} and prevents future login. Their leads are reassigned so nothing is lost.</p>${activeOthers.length ? `<div class="danger-row"><label class="field">Reassign leads to<select id="delete-reassign">${activeOthers.map((x) => `<option value="${esc(x.id)}" ${x.id === state.user.id ? "selected" : ""}>${esc(x.name)} (${esc(x.role)})</option>`).join("")}</select></label><button type="button" class="danger" id="delete-user-btn">Delete account</button></div>` : `<p class="error" role="alert">Activate another teammate before deleting this account.</p>`}<p class="error" id="delete-error" role="alert"></p></div>`
     : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">ADMIN CONTROL</div><h2>${id ? "Edit account & access" : "Add teammate"}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="user-form"><div class="formgrid">${field("Full name", "name", u.name)}${field("Work email", "email", u.email, "email")}<label class="field">Access role<select name="role" ${u.id === state.user.id ? "disabled" : ""}>${options(["sales", "admin"], u.role)}</select></label><label class="field">Account status<select name="active" ${u.id === state.user.id ? "disabled" : ""}><option value="true" ${u.active ? "selected" : ""}>Active</option><option value="false" ${!u.active ? "selected" : ""}>Inactive</option></select></label></div><div class="sectiongap"><h2>Sales account permissions</h2><p class="sub">Sales accounts see their assigned leads. Administrators always have full access across the workspace.</p><div class="permission-list">${Object.entries(
+    `<div class="modalhead"><div><div class="eyebrow">ADMIN CONTROL</div><h2>${id ? "Edit account & access" : "Add teammate"}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="user-form"><div class="formgrid">${field("Full name", "name", u.name, "text", false, "", true)}${field("Work email", "email", u.email, "email", false, "", true)}<label class="field">Access role<select name="role" ${u.id === state.user.id ? "disabled" : ""}>${options(["sales", "admin"], u.role)}</select></label><label class="field">Account status<select name="active" ${u.id === state.user.id ? "disabled" : ""}><option value="true" ${u.active ? "selected" : ""}>Active</option><option value="false" ${!u.active ? "selected" : ""}>Inactive</option></select></label></div><div class="sectiongap"><h2>Sales account permissions</h2><p class="sub">Sales accounts see their assigned leads. Administrators always have full access across the workspace.</p><div class="permission-list">${Object.entries(
       labels,
     )
       .map(
@@ -1846,7 +2073,7 @@ function openUser(id) {
 }
 function exportCsv() {
   const admin = isAdmin();
-  const cfList = state.customFields || [];
+  const cfList = (state.customFields || []).filter((cf) => !cf.hidden);
   const rows = ["Leads", "Recruitment", "BGV"].includes(page)
     ? filtered(forcedService())
     : active();

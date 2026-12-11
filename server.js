@@ -167,6 +167,75 @@ async function body(req) {
   }
 }
 const services = ["", "Recruitment", "BGV"];
+const defaultFieldDefs = [
+  { key: "name", label: "Contact person", required: false, hidden: false },
+  { key: "company", label: "Company", required: false, hidden: false },
+  { key: "service", label: "Service", required: false, hidden: false },
+  { key: "email", label: "Email", required: false, hidden: false },
+  { key: "phone", label: "Phone", required: false, hidden: false },
+  {
+    key: "value",
+    label: "Deal value (INR)",
+    required: false,
+    hidden: false,
+    adminOnly: true,
+  },
+  { key: "source", label: "Source", required: false, hidden: false },
+  { key: "stage", label: "Stage", required: false, hidden: false },
+  { key: "priority", label: "Priority", required: false, hidden: false },
+  {
+    key: "ownerId",
+    label: "Owner",
+    required: false,
+    hidden: false,
+    adminOnly: true,
+  },
+  {
+    key: "createdAt",
+    label: "Lead created (optional, your local time)",
+    required: false,
+    hidden: false,
+  },
+  {
+    key: "followUpAt",
+    label: "Next follow-up (your local time)",
+    required: false,
+    hidden: false,
+  },
+  {
+    key: "expectedCloseAt",
+    label: "Target close date",
+    required: false,
+    hidden: false,
+  },
+  {
+    key: "tags",
+    label: "Tags (comma separated)",
+    required: false,
+    hidden: false,
+  },
+  {
+    key: "lostReason",
+    label: "Lost reason (if Lost)",
+    required: false,
+    hidden: false,
+  },
+  { key: "notes", label: "Notes", required: false, hidden: false },
+];
+function resolvedFieldConfig(db) {
+  const overrides =
+    db.fieldConfig && typeof db.fieldConfig === "object" ? db.fieldConfig : {};
+  return defaultFieldDefs.map((def) => {
+    const ov = overrides[def.key];
+    if (!ov || typeof ov !== "object") return { ...def };
+    return {
+      ...def,
+      label: typeof ov.label === "string" && text(ov.label, 80) ? text(ov.label, 80) : def.label,
+      required: typeof ov.required === "boolean" ? ov.required : def.required,
+      hidden: typeof ov.hidden === "boolean" ? ov.hidden : def.hidden,
+    };
+  });
+}
 function leadForUser(lead, user) {
   if (user.role === "admin") return lead;
   const copy = { ...lead };
@@ -195,7 +264,30 @@ function leadFields(input, existing, db, user) {
       if (typeof input[key] !== "string") fail(400, key + " must be text");
       out[key] = text(input[key], key === "notes" ? 5000 : 300);
     }
-  if (!out.name) fail(400, "Contact person is required");
+  const fieldCfg = resolvedFieldConfig(db);
+  for (const cfg of fieldCfg) {
+    if (!cfg.required || cfg.hidden) continue;
+    if (cfg.adminOnly && user.role !== "admin") continue;
+    if (cfg.key === "value") {
+      if (
+        !existing.id &&
+        (input.value === undefined || String(input.value).trim() === "")
+      )
+        fail(400, cfg.label + " is required");
+      continue;
+    }
+    if (cfg.key === "createdAt") {
+      if (
+        !existing.id &&
+        input.createdAt !== undefined &&
+        !String(input.createdAt).trim()
+      )
+        fail(400, cfg.label + " is required");
+      continue;
+    }
+    if (!String(out[cfg.key] ?? "").trim())
+      fail(400, cfg.label + " is required");
+  }
   if (out.service) {
     const match = services.find(
       (s) => s && s.toLowerCase() === out.service.toLowerCase(),
@@ -261,6 +353,11 @@ function leadFields(input, existing, db, user) {
     }
     out.customFields = nextCustom;
   }
+  for (const def of Array.isArray(db.customFields) ? db.customFields : []) {
+    if (!def.required || def.hidden) continue;
+    const curVal = String(out.customFields?.[def.id] ?? "").trim();
+    if (!curVal) fail(400, def.label + " is required");
+  }
   if (["Won", "Lost"].includes(out.stage)) {
     if (!out.closedAt) out.closedAt = stamp();
   } else {
@@ -310,7 +407,8 @@ const apiRoutes = [
   [/^\/api\/users$/, ["POST"]],
   [/^\/api\/users\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/custom-fields$/, ["POST"]],
-  [/^\/api\/custom-fields\/[^/]+$/, ["DELETE"]],
+  [/^\/api\/custom-fields\/[^/]+$/, ["PATCH", "DELETE"]],
+  [/^\/api\/field-config$/, ["PATCH"]],
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
@@ -721,6 +819,7 @@ const handler = async (req, res) => {
       return reply(200, {
         user: clean(user),
         stages,
+        fieldConfig: resolvedFieldConfig(db),
         customFields: Array.isArray(db.customFields) ? db.customFields : [],
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
@@ -731,12 +830,51 @@ const handler = async (req, res) => {
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
         ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
       });
+    if (route === "/api/field-config" && req.method === "PATCH") {
+      const perms = permissionsFor(user);
+      if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const updates = Array.isArray(payload.fields) ? payload.fields : [payload];
+      if (!updates.length || updates.length > defaultFieldDefs.length)
+        fail(400, "Invalid field configuration");
+      db.fieldConfig ||= {};
+      for (const item of updates) {
+        if (!item || typeof item !== "object")
+          fail(400, "Invalid field configuration entry");
+        const key = text(item.key, 40);
+        const def = defaultFieldDefs.find((d) => d.key === key);
+        if (!def) fail(404, "Unknown field: " + key);
+        const current = db.fieldConfig[key] || {};
+        const next = { ...current };
+        if (item.label !== undefined) {
+          const lbl = text(item.label, 80);
+          if (!lbl) fail(400, "Field name cannot be empty");
+          next.label = lbl;
+        }
+        if (item.required !== undefined) {
+          if (typeof item.required !== "boolean")
+            fail(400, "required must be a boolean");
+          next.required = item.required;
+        }
+        if (item.hidden !== undefined) {
+          if (typeof item.hidden !== "boolean")
+            fail(400, "hidden must be a boolean");
+          next.hidden = item.hidden;
+          if (next.hidden) next.required = false;
+        }
+        db.fieldConfig[key] = next;
+      }
+      audit(db, user, "Updated lead form field settings");
+      await persist(db);
+      return reply(200, { fieldConfig: resolvedFieldConfig(db) });
+    }
     if (route === "/api/custom-fields" && req.method === "POST") {
       const perms = permissionsFor(user);
       if (!perms.createLeads && !perms.editLeads)
         fail(403, "Your administrator has disabled lead editing");
       const label = text(payload.label, 60);
       const type = payload.type || "text";
+      const required = Boolean(payload.required);
       if (!label) fail(400, "Field name is required");
       if (!["text", "number", "date", "textarea"].includes(type))
         fail(400, "Invalid field type");
@@ -753,6 +891,8 @@ const handler = async (req, res) => {
         id: crypto.randomUUID(),
         label,
         type,
+        required,
+        hidden: false,
         createdBy: user.name,
         createdAt: stamp(),
       };
@@ -760,6 +900,40 @@ const handler = async (req, res) => {
       audit(db, user, "Added custom field " + label);
       await persist(db);
       return reply(201, { field: fieldDef, customFields: db.customFields });
+    }
+    if (/^\/api\/custom-fields\/[^/]+$/.test(route) && req.method === "PATCH") {
+      const perms = permissionsFor(user);
+      if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const id = route.split("/")[3];
+      db.customFields ||= [];
+      const cf = db.customFields.find((f) => f.id === id);
+      if (!cf) fail(404, "Custom field not found");
+      if (payload.label !== undefined) {
+        const label = text(payload.label, 60);
+        if (!label) fail(400, "Field name is required");
+        if (
+          db.customFields.some(
+            (f) => f.id !== id && f.label.toLowerCase() === label.toLowerCase(),
+          )
+        )
+          fail(409, "A field with this name already exists");
+        cf.label = label;
+      }
+      if (payload.required !== undefined) {
+        if (typeof payload.required !== "boolean")
+          fail(400, "required must be a boolean");
+        cf.required = payload.required;
+      }
+      if (payload.hidden !== undefined) {
+        if (typeof payload.hidden !== "boolean")
+          fail(400, "hidden must be a boolean");
+        cf.hidden = payload.hidden;
+        if (cf.hidden) cf.required = false;
+      }
+      audit(db, user, "Updated custom field " + cf.label);
+      await persist(db);
+      return reply(200, { field: cf, customFields: db.customFields });
     }
     if (
       /^\/api\/custom-fields\/[^/]+$/.test(route) &&
@@ -1054,7 +1228,8 @@ const handler = async (req, res) => {
         time: stamp(),
       });
       db.leads.unshift(lead);
-      audit(db, user, "Created " + lead.name, lead.id);
+      const labelName = lead.name || lead.company || lead.email || "lead";
+      audit(db, user, "Created " + labelName, lead.id);
       await persist(db);
       return reply(201, { lead: leadForUser(lead, user) });
     }
@@ -1090,7 +1265,8 @@ const handler = async (req, res) => {
             fail(409, "This follow-up changed. Refresh and try again.");
           lead.followUpAt = "";
         }
-        audit(db, user, "Logged " + b.type + " on " + lead.name, id);
+        const labelName = lead.name || lead.company || lead.email || "lead";
+        audit(db, user, "Logged " + b.type + " on " + labelName, id);
       } else if (req.method === "PATCH") {
         const b = payload;
         const archiveOnly = Object.keys(b).every((k) =>
@@ -1119,7 +1295,8 @@ const handler = async (req, res) => {
           time: stamp(),
         });
         db.leads[index] = lead;
-        audit(db, user, "Updated " + lead.name, id);
+        const labelName = lead.name || lead.company || lead.email || "lead";
+        audit(db, user, "Updated " + labelName, id);
       } else if (req.method === "DELETE") {
         requirePermission(user, "archiveLeads");
         if (
@@ -1128,7 +1305,8 @@ const handler = async (req, res) => {
         )
           fail(409, "This lead changed. Refresh and try again.");
         db.leads.splice(index, 1);
-        audit(db, user, "Deleted lead " + lead.name, id);
+        const labelName = lead.name || lead.company || lead.email || "lead";
+        audit(db, user, "Deleted lead " + labelName, id);
         await persist(db);
         return reply(200, { ok: true, id });
       } else fail(405, "Method not allowed");

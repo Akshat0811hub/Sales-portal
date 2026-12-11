@@ -1346,3 +1346,101 @@ test("delete lead enforces ownership, archiveLeads permission, and concurrency",
     200,
   );
 });
+
+test("contact person optional by default and form field customization (rename, mandatory, hide/delete)", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  // Creating a lead without Contact person succeeds when optional by default
+  const noContact = await request(
+    "/leads",
+    "POST",
+    { name: "", company: "Acme Without Contact", email: "info@acme.test" },
+    sales,
+  );
+  assert.equal(noContact.status, 201);
+  assert.equal(noContact.data.lead.name, "");
+  assert.equal(noContact.data.lead.company, "Acme Without Contact");
+
+  // Customize standard fields: rename Contact person -> HR Name, make Company mandatory, hide Source
+  const cfgRes = await request(
+    "/field-config",
+    "PATCH",
+    {
+      fields: [
+        { key: "name", label: "HR Name", required: false, hidden: false },
+        { key: "company", label: "Client Company", required: true, hidden: false },
+        { key: "source", hidden: true },
+      ],
+    },
+    admin,
+  );
+  assert.equal(cfgRes.status, 200);
+  assert.equal(
+    cfgRes.data.fieldConfig.find((f) => f.key === "name").label,
+    "HR Name",
+  );
+  assert.equal(
+    cfgRes.data.fieldConfig.find((f) => f.key === "company").required,
+    true,
+  );
+  assert.equal(
+    cfgRes.data.fieldConfig.find((f) => f.key === "source").hidden,
+    true,
+  );
+
+  // Enforces Client Company mandatory
+  const missingCo = await request(
+    "/leads",
+    "POST",
+    { name: "Rahul" },
+    sales,
+  );
+  assert.equal(missingCo.status, 400);
+
+  // Add mandatory custom field, verify enforcement, rename & make optional, then delete
+  const cfAdd = await request(
+    "/custom-fields",
+    "POST",
+    { label: "Budget", type: "text", required: true },
+    sales,
+  );
+  assert.equal(cfAdd.status, 201);
+  const cfId = cfAdd.data.field.id;
+
+  const missingCf = await request(
+    "/leads",
+    "POST",
+    { company: "Required Check Ltd" },
+    sales,
+  );
+  assert.equal(missingCf.status, 400);
+
+  const patchCf = await request(
+    "/custom-fields/" + cfId,
+    "PATCH",
+    { label: "Estimated Budget", required: false },
+    sales,
+  );
+  assert.equal(patchCf.status, 200);
+  assert.equal(patchCf.data.field.label, "Estimated Budget");
+  assert.equal(patchCf.data.field.required, false);
+
+  const okWithOptional = await request(
+    "/leads",
+    "POST",
+    { company: "Required Check Ltd" },
+    sales,
+  );
+  assert.equal(okWithOptional.status, 201);
+
+  assert.equal(
+    (await request("/custom-fields/" + cfId, "DELETE", undefined, admin)).status,
+    200,
+  );
+});
