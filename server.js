@@ -211,6 +211,48 @@ function leadFields(input, existing, db, user) {
       out[dateKey] = new Date(out[dateKey]).toISOString();
     }
   }
+  if (input.createdAt !== undefined) {
+    if (typeof input.createdAt !== "string")
+      fail(400, "createdAt must be text");
+    const rawCreated = input.createdAt.trim();
+    if (rawCreated) {
+      if (!Number.isFinite(Date.parse(rawCreated)))
+        fail(400, "Invalid lead created date");
+      out.createdAt = new Date(rawCreated).toISOString();
+    }
+  }
+  if (input.customFields !== undefined) {
+    if (
+      !input.customFields ||
+      typeof input.customFields !== "object" ||
+      Array.isArray(input.customFields)
+    )
+      fail(400, "Invalid custom fields");
+    const defs = new Map(
+      (Array.isArray(db.customFields) ? db.customFields : []).map((f) => [
+        f.id,
+        f,
+      ]),
+    );
+    const nextCustom = { ...(existing.customFields || {}) };
+    for (const [key, rawVal] of Object.entries(input.customFields)) {
+      const def = defs.get(key);
+      if (!def) continue;
+      if (!["string", "number"].includes(typeof rawVal))
+        fail(400, def.label + " must be text");
+      const val = text(rawVal, def.type === "textarea" ? 2000 : 500);
+      if (val) {
+        if (def.type === "number" && !Number.isFinite(Number(val)))
+          fail(400, def.label + " must be a number");
+        if (def.type === "date" && !Number.isFinite(Date.parse(val)))
+          fail(400, def.label + " must be a valid date");
+        nextCustom[key] = val;
+      } else {
+        delete nextCustom[key];
+      }
+    }
+    out.customFields = nextCustom;
+  }
   if (["Won", "Lost"].includes(out.stage)) {
     if (!out.closedAt) out.closedAt = stamp();
   } else {
@@ -254,6 +296,8 @@ const apiRoutes = [
   [/^\/api\/(me|workspace)$/, ["GET", "HEAD"]],
   [/^\/api\/users$/, ["POST"]],
   [/^\/api\/users\/[^/]+$/, ["PATCH"]],
+  [/^\/api\/custom-fields$/, ["POST"]],
+  [/^\/api\/custom-fields\/[^/]+$/, ["DELETE"]],
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH"]],
@@ -487,6 +531,7 @@ const handler = async (req, res) => {
       return reply(200, {
         user: clean(user),
         stages,
+        customFields: Array.isArray(db.customFields) ? db.customFields : [],
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
           .map(clean),
@@ -496,6 +541,54 @@ const handler = async (req, res) => {
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
         ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
       });
+    if (route === "/api/custom-fields" && req.method === "POST") {
+      const perms = permissionsFor(user);
+      if (!perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const label = text(payload.label, 60);
+      const type = payload.type || "text";
+      if (!label) fail(400, "Field name is required");
+      if (!["text", "number", "date", "textarea"].includes(type))
+        fail(400, "Invalid field type");
+      db.customFields ||= [];
+      if (
+        db.customFields.some(
+          (f) => f.label.toLowerCase() === label.toLowerCase(),
+        )
+      )
+        fail(409, "A field with this name already exists");
+      if (db.customFields.length >= 30)
+        fail(400, "Maximum 30 custom fields reached");
+      const fieldDef = {
+        id: crypto.randomUUID(),
+        label,
+        type,
+        createdBy: user.name,
+        createdAt: stamp(),
+      };
+      db.customFields.push(fieldDef);
+      audit(db, user, "Added custom field " + label);
+      await persist(db);
+      return reply(201, { field: fieldDef, customFields: db.customFields });
+    }
+    if (
+      /^\/api\/custom-fields\/[^/]+$/.test(route) &&
+      req.method === "DELETE"
+    ) {
+      if (user.role !== "admin") fail(403, "Administrator access required");
+      const id = route.split("/")[3];
+      db.customFields ||= [];
+      const idx = db.customFields.findIndex((f) => f.id === id);
+      if (idx === -1) fail(404, "Custom field not found");
+      const [removed] = db.customFields.splice(idx, 1);
+      for (const l of db.leads) {
+        if (l.customFields && Object.hasOwn(l.customFields, id))
+          delete l.customFields[id];
+      }
+      audit(db, user, "Removed custom field " + removed.label);
+      await persist(db);
+      return reply(200, { customFields: db.customFields });
+    }
     if (route === "/api/users" && req.method === "POST") {
       if (user.role !== "admin") fail(403, "Administrator access required");
       const b = payload;

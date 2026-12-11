@@ -48,6 +48,8 @@ function runWorker(mode, action, payloadFile = "") {
         else delete dest.revokedSessions;
         if (source.legacyHistory) dest.legacyHistory = source.legacyHistory;
         else delete dest.legacyHistory;
+        if (source.customFields) dest.customFields = source.customFields;
+        else delete dest.customFields;
         await s.persist(dest);
         console.log("Migrated " + dest.users.length + " users and " + dest.leads.length + " leads to " + ${JSON.stringify(mode)} + ".");
       }

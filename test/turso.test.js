@@ -81,6 +81,17 @@ function runSql(target, sql, args = []) {
     if (!target.meta.has("version")) target.meta.set("version", "0");
     return makeExecResult([], [], 1);
   }
+  if (/^SELECT key, value FROM crm_meta WHERE key IN/i.test(s)) {
+    const rows = [];
+    for (const key of ["version", "customFields"]) {
+      if (target.meta.has(key)) rows.push([key, target.meta.get(key)]);
+    }
+    return makeExecResult(["key", "value"], rows);
+  }
+  if (/^INSERT OR REPLACE INTO crm_meta \(key, value\) VALUES \('customFields', \?\)/i.test(s)) {
+    target.meta.set("customFields", String(a[0]));
+    return makeExecResult([], [], 1);
+  }
   if (/^SELECT value FROM crm_meta WHERE key = 'version'/i.test(s)) {
     const v = target.meta.get("version");
     return makeExecResult(["value"], v !== undefined ? [[v]] : []);
@@ -291,6 +302,7 @@ test("Turso atomic transactions reject stale snapshots and unavailable store ret
   assert.equal((await storage.load()).leads.length, 1);
 
   const loaded = await storage.load();
+  loaded.customFields = [{ id: "cf1", label: "City", type: "text" }];
   loaded.leads.unshift({ id: "c", name: "Prepended" });
   await storage.persist(loaded);
   const reloaded = await storage.load();
@@ -298,6 +310,7 @@ test("Turso atomic transactions reject stale snapshots and unavailable store ret
     reloaded.leads.map((l) => l.id),
     ["c", reloaded.leads[1].id],
   );
+  assert.equal(reloaded.customFields[0].label, "City");
 
   failRequests = true;
   await assert.rejects(storage.load(), { status: 503 });

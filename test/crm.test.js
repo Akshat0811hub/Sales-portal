@@ -951,3 +951,80 @@ test("bulk CSV import, closedAt/tags/lostReason, self-service password change an
     200,
   );
 });
+
+test("editable lead created date and workspace-wide custom fields", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const cfRes = await request(
+    "/custom-fields",
+    "POST",
+    { label: "Location", type: "text" },
+    sales,
+  );
+  assert.equal(cfRes.status, 201);
+  const cfId = cfRes.data.field.id;
+
+  assert.equal(
+    (
+      await request(
+        "/custom-fields",
+        "POST",
+        { label: "location", type: "text" },
+        admin,
+      )
+    ).status,
+    409,
+  );
+
+  const customDateLead = await request(
+    "/leads",
+    "POST",
+    {
+      name: "Backdated Lead",
+      createdAt: "2025-05-10T09:15:00.000Z",
+      customFields: { [cfId]: "Mumbai" },
+    },
+    sales,
+  );
+  assert.equal(customDateLead.status, 201);
+  assert.equal(
+    customDateLead.data.lead.createdAt,
+    "2025-05-10T09:15:00.000Z",
+  );
+  assert.equal(customDateLead.data.lead.customFields[cfId], "Mumbai");
+
+  const defaultDateLead = await request(
+    "/leads",
+    "POST",
+    { name: "Auto Date Lead", createdAt: "" },
+    sales,
+  );
+  assert.equal(defaultDateLead.status, 201);
+  assert.ok(Date.parse(defaultDateLead.data.lead.createdAt) > Date.parse("2026-01-01T00:00:00Z"));
+
+  const adminWs = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.equal(adminWs.customFields.length, 1);
+  assert.equal(adminWs.customFields[0].label, "Location");
+
+  assert.equal(
+    (await request("/custom-fields/" + cfId, "DELETE", undefined, sales)).status,
+    403,
+  );
+  const delRes = await request(
+    "/custom-fields/" + cfId,
+    "DELETE",
+    undefined,
+    admin,
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(delRes.data.customFields.length, 0);
+  const afterDel = (await request("/workspace", "GET", undefined, sales)).data;
+  assert.equal(afterDel.customFields.length, 0);
+  assert.equal(afterDel.leads[0].customFields?.[cfId], undefined);
+});

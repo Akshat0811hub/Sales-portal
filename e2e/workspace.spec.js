@@ -301,3 +301,35 @@ test("sidebar Recruitment and BGV buttons isolate leads by selected service", as
     "Recruitment Only Lead",
   );
 });
+
+test("editable lead created date and persistent custom fields across all leads", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/leads");
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByRole("button", { name: "Add your own field" }).click();
+  await page.getByLabel("New field name").fill("City");
+  await page.getByRole("button", { name: "Add field", exact: true }).click();
+  await expect(page.getByRole("dialog").getByLabel("City", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Contact person").fill("Custom Date & Field Lead");
+  await page.getByLabel("Lead created").fill("2025-05-10T09:15");
+  await page.getByRole("dialog").getByLabel("City", { exact: true }).fill("Mumbai");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+
+  await expect(page.locator("#lead-table")).toContainText("City");
+  await expect(page.locator("#lead-table")).toContainText("Mumbai");
+  await expect(page.locator("#lead-table")).toContainText("10 May");
+
+  await page.reload();
+  await page.getByRole("button", { name: "New lead" }).click();
+  await expect(page.getByRole("dialog").getByLabel("City", { exact: true })).toBeVisible();
+  await page.getByLabel("Contact person").fill("Second Lead Auto Date");
+  await page.getByRole("dialog").getByLabel("City", { exact: true }).fill("Delhi");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.locator("#lead-table")).toContainText("Delhi");
+  expect(errors).toEqual([]);
+});

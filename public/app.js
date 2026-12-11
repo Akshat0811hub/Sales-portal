@@ -1,7 +1,7 @@
 const $ = (s) => document.querySelector(s),
   app = $("#app"),
   modal = $("#modal");
-let state = { leads: [], users: [], stages: [], audit: [] },
+let state = { leads: [], users: [], stages: [], audit: [], customFields: [] },
   page = CRM_ROUTES.pageFor(location.pathname) || "Overview",
   query = "",
   stageFilter = "",
@@ -184,7 +184,7 @@ const empty = (title, detail) =>
 function login(message = "") {
   sessionEpoch++;
   refreshVersion++;
-  state = { leads: [], users: [], stages: [], audit: [] };
+  state = { leads: [], users: [], stages: [], audit: [], customFields: [] };
   query = stageFilter = serviceFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
   sortBy = "updated";
   leadPage = 1;
@@ -368,7 +368,7 @@ function filtered(forced = "") {
       (!priorityFilter || l.priority === priorityFilter) &&
       (!ownerFilter || l.ownerId === ownerFilter) &&
       (!q ||
-        `${l.name} ${l.company} ${l.email} ${l.phone} ${l.service || ""} ${l.source || ""} ${l.tags || ""} ${l.notes || ""}`
+        `${l.name} ${l.company} ${l.email} ${l.phone} ${l.service || ""} ${l.source || ""} ${l.tags || ""} ${l.notes || ""} ${Object.values(l.customFields || {}).join(" ")}`
           .toLowerCase()
           .includes(q)),
   );
@@ -404,6 +404,7 @@ function table(leads, compact = false) {
       "Add a new lead or adjust your filters to get started.",
     );
   const admin = isAdmin();
+  const customCols = compact ? [] : state.customFields || [];
   const totalPages = compact ? 1 : Math.max(1, Math.ceil(leads.length / PAGE_SIZE));
   if (!compact && leadPage > totalPages) leadPage = totalPages;
   const start = compact ? 0 : (leadPage - 1) * PAGE_SIZE;
@@ -412,7 +413,7 @@ function table(leads, compact = false) {
     !compact && leads.length > PAGE_SIZE
       ? `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads</span><div class="actions"><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button><span class="small">Page ${leadPage} / ${totalPages}</span><button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button></div></div>`
       : "";
-  return `<div class="tablewrap"><table><thead><tr><th>Contact person / company</th><th>Service</th><th>Stage</th>${admin ? "<th>Value</th>" : ""}<th>Owner</th><th>Created</th><th>Next follow-up</th><th>Priority</th><th>Actions</th></tr></thead><tbody>${pageLeads
+  return `<div class="tablewrap"><table><thead><tr><th>Contact person / company</th><th>Service</th><th>Stage</th>${admin ? "<th>Value</th>" : ""}<th>Owner</th><th>Created</th><th>Next follow-up</th><th>Priority</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
     .map((l) => {
       const tel = telHref(l.phone);
       const wa = waHref(l.phone);
@@ -420,7 +421,7 @@ function table(leads, compact = false) {
         tel || wa
           ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">Call</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}</div>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td><td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
+      return `<tr><td><div class="person"><div class="avatar">${initials(l.name)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(l.name)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -718,11 +719,20 @@ function show(html) {
   modal.showModal();
   modal.querySelector("[data-close]").onclick = () => modal.close();
 }
+function customFieldHtml(cf, value = "", allowDelete = false) {
+  const inputId = "cf_input_" + cf.id;
+  const input =
+    cf.type === "textarea"
+      ? `<textarea id="${esc(inputId)}" name="cf_${esc(cf.id)}">${esc(value)}</textarea>`
+      : `<input id="${esc(inputId)}" name="cf_${esc(cf.id)}" type="${cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}" value="${esc(value)}">`;
+  return `<div class="field ${cf.type === "textarea" ? "wide" : ""}" data-cf-field="${esc(cf.id)}"><div class="cf-labelrow"><label for="${esc(inputId)}">${esc(cf.label)}</label>${allowDelete ? `<button type="button" class="cf-remove" data-remove-cf="${esc(cf.id)}" aria-label="Remove ${esc(cf.label)}" title="Remove field from workspace">✕</button>` : ""}</div>${input}</div>`;
+}
 function openLead(id, prefill = null) {
   if (id && !state.leads.some((lead) => lead.id === id))
     return toast("Lead is no longer available. Refresh the workspace.");
   if (!id && !can("createLeads")) return toast("Lead creation is disabled");
   const admin = isAdmin();
+  const canModifyLead = id ? can("editLeads") : can("createLeads");
   const l = state.leads.find((l) => l.id === id) || {
     name: prefill?.name || "",
     company: prefill?.company || "",
@@ -738,8 +748,11 @@ function openLead(id, prefill = null) {
     tags: "",
     lostReason: "",
     expectedCloseAt: "",
+    createdAt: "",
+    customFields: {},
     activities: [],
   };
+  const initialCreatedLocal = id ? localDate(l.createdAt) : "";
   const tel = telHref(l.phone);
   const wa = waHref(l.phone);
   const mail = l.email ? "mailto:" + l.email : "";
@@ -749,6 +762,12 @@ function openLead(id, prefill = null) {
       : "";
   const metaStrip = id
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}</div>`
+    : "";
+  const cfHtml = (state.customFields || [])
+    .map((cf) => customFieldHtml(cf, l.customFields?.[cf.id] || "", admin))
+    .join("");
+  const addFieldBox = canModifyLead
+    ? `<div class="cf-builder"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
   show(
     `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(l.name) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${field("Contact person *", "name", l.name)}${field("Company", "company", l.company)}<label class="field">Service<select name="service"><option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}</select></label>${field("Email", "email", l.email, "email")}${field("Phone", "phone", l.phone, "tel")}${admin ? field("Deal value (INR)", "value", l.value, "number") : ""}${field("Source", "source", l.source, "text", false, 'list="source-list"')}<label class="field">Stage<select name="stage">${options(state.stages, l.stage)}</select></label><label class="field">Priority<select name="priority">${options(["Low", "Medium", "High"], l.priority)}</select></label>${
@@ -761,8 +780,73 @@ function openLead(id, prefill = null) {
             )
             .join("")}</select></label>`
         : ""
-    }${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div><datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    }${field("Lead created (optional, your local time)", "createdAt", initialCreatedLocal, "datetime-local")}${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div><label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div>${addFieldBox}<datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
+  let cfDirty = false;
+  modal.addEventListener(
+    "close",
+    () => {
+      if (cfDirty && state.user) render();
+    },
+    { once: true },
+  );
+  $("#add-cf-toggle")?.addEventListener("click", () => {
+    const box = $("#add-cf-box");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) $("#new-cf-label")?.focus();
+  });
+  $("#cancel-cf-btn")?.addEventListener("click", () => {
+    if ($("#add-cf-box")) $("#add-cf-box").hidden = true;
+    if ($("#new-cf-label")) $("#new-cf-label").value = "";
+  });
+  $("#save-cf-btn")?.addEventListener("click", async (e) => {
+    const labelInput = $("#new-cf-label");
+    const typeSelect = $("#new-cf-type");
+    const label = (labelInput?.value || "").trim();
+    if (!label) {
+      formError($("#lead-form"), "Enter a name for the new field");
+      labelInput?.focus();
+      return;
+    }
+    e.target.disabled = true;
+    try {
+      const res = await api("/custom-fields", "POST", {
+        label,
+        type: typeSelect?.value || "text",
+      });
+      state.customFields = res.customFields || [];
+      cfDirty = true;
+      $("#custom-fields-wrap")?.insertAdjacentHTML(
+        "beforeend",
+        customFieldHtml(res.field, "", admin),
+      );
+      if (labelInput) labelInput.value = "";
+      if ($("#add-cf-box")) $("#add-cf-box").hidden = true;
+      if ($("#form-error")) $("#form-error").textContent = "";
+      toast(`Added "${res.field.label}" to all leads`);
+    } catch (err) {
+      formError($("#lead-form"), err.message);
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+  $("#custom-fields-wrap")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-remove-cf]");
+    if (!btn) return;
+    const cfId = btn.dataset.removeCf;
+    btn.disabled = true;
+    try {
+      const res = await api("/custom-fields/" + cfId, "DELETE");
+      state.customFields = res.customFields || [];
+      cfDirty = true;
+      btn.closest("[data-cf-field]")?.remove();
+      toast("Custom field removed");
+    } catch (err) {
+      toast(err.message);
+      if (btn.isConnected) btn.disabled = false;
+    }
+  });
   const checkDuplicate = () => {
     const emailVal = (
       modal.querySelector('#lead-form [name="email"]')?.value || ""
@@ -821,7 +905,20 @@ function openLead(id, prefill = null) {
     button.disabled = true;
     try {
       const b = Object.fromEntries(new FormData(e.target));
+      const customFields = {};
+      for (const [k, v] of Object.entries(b)) {
+        if (k.startsWith("cf_")) {
+          customFields[k.slice(3)] = String(v ?? "");
+          delete b[k];
+        }
+      }
+      if (Object.keys(customFields).length) b.customFields = customFields;
       if (b.value === "") b.value = "0";
+      if (id && b.createdAt === initialCreatedLocal) {
+        delete b.createdAt;
+      } else {
+        b.createdAt = b.createdAt ? new Date(b.createdAt).toISOString() : "";
+      }
       b.followUpAt = b.followUpAt ? new Date(b.followUpAt).toISOString() : "";
       b.expectedCloseAt = b.expectedCloseAt
         ? new Date(b.expectedCloseAt + "T00:00:00").toISOString()
@@ -931,7 +1028,17 @@ function openImportCsv() {
       source: mapCol(["source", "channel", "leadsource"]),
       tags: mapCol(["tags", "tag"]),
       notes: mapCol(["notes", "note", "remarks"]),
+      createdAt: mapCol(["createdat", "leadcreated", "created"]),
     };
+    const cfDefs = (state.customFields || []).map((cf) => ({
+      cf,
+      col: headers.indexOf(
+        cf.label
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, ""),
+      ),
+    }));
     parsedLeads = rows
       .slice(1)
       .map((r) => {
@@ -945,6 +1052,15 @@ function openImportCsv() {
           tags: get(idx.tags),
           notes: get(idx.notes),
         };
+        const createdRaw = get(idx.createdAt);
+        if (createdRaw && Number.isFinite(Date.parse(createdRaw)))
+          item.createdAt = new Date(createdRaw).toISOString();
+        const customFields = {};
+        for (const { cf, col } of cfDefs) {
+          const val = get(col);
+          if (val) customFields[cf.id] = val;
+        }
+        if (Object.keys(customFields).length) item.customFields = customFields;
         const svc = get(idx.service).toLowerCase();
         if (svc === "recruitment") item.service = "Recruitment";
         else if (svc === "bgv") item.service = "BGV";
@@ -1109,6 +1225,7 @@ function openUser(id) {
 }
 function exportCsv() {
   const admin = isAdmin();
+  const cfList = state.customFields || [];
   const rows = ["Leads", "Recruitment", "BGV"].includes(page)
     ? filtered(forcedService())
     : active();
@@ -1135,6 +1252,7 @@ function exportCsv() {
       "Follow-up",
       "Lost reason",
       "Notes",
+      ...cfList.map((cf) => cf.label),
       "Created At",
       "Updated At",
     ],
@@ -1153,6 +1271,7 @@ function exportCsv() {
       l.followUpAt,
       l.lostReason || "",
       l.notes || "",
+      ...cfList.map((cf) => l.customFields?.[cf.id] || ""),
       l.createdAt || "",
       l.updatedAt || "",
     ]),

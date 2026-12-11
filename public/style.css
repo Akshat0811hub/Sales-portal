@@ -1053,6 +1053,50 @@ input[type="checkbox"] {
   padding: 8px 12px;
   margin-bottom: 14px;
 }
+#custom-fields-wrap {
+  display: contents;
+}
+.cf-labelrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.cf-remove {
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  font-size: 11px;
+  color: #a55642;
+}
+.cf-remove:hover {
+  background: #f9e9e4;
+}
+.cf-builder {
+  margin-top: 14px;
+}
+.cf-box {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafbf7;
+}
+.cf-box[hidden] {
+  display: none;
+}
+.cf-box input {
+  flex: 1;
+  min-width: 180px;
+  padding: 8px 10px;
+}
+.cf-box select {
+  padding: 8px 10px;
+}
 .pipeline-row {
   grid-template-columns: 92px 1fr auto;
 }
