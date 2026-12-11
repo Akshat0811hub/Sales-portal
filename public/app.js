@@ -126,7 +126,12 @@ async function api(url, method = "GET", data) {
   if (!result || typeof result !== "object")
     throw new Error("Invalid server response");
   if (!r.ok) {
-    if (r.status === 401 && url !== "/login" && epoch === sessionEpoch)
+    if (
+      r.status === 401 &&
+      url !== "/login" &&
+      url !== "/login/verify-2fa" &&
+      epoch === sessionEpoch
+    )
       login("Your session ended. Please sign in again.");
     throw Object.assign(new Error(result.error || "Request failed"), {
       status: r.status,
@@ -198,14 +203,43 @@ function login(message = "") {
     const button = e.target.querySelector("button");
     button.disabled = true;
     try {
-      await api("/login", "POST", Object.fromEntries(new FormData(e.target)));
+      const res = await api(
+        "/login",
+        "POST",
+        Object.fromEntries(new FormData(e.target)),
+      );
+      if (res?.mfaRequired) {
+        const box = $(".login-form");
+        box.innerHTML = `<form id="mfa-form"><div class="eyebrow">TWO-FACTOR AUTHENTICATION</div><h1>Phone verification.</h1><p class="sub">Welcome back, ${esc(res.userName || "")}. Open the Authenticator app on your phone and enter the 6-digit OTP (or a backup code).</p><label for="mfa-code">Authenticator OTP or backup code</label><input id="mfa-code" name="code" autocomplete="one-time-code" required placeholder="123456"><button type="submit" class="primary">Verify & sign in →</button><button type="button" id="mfa-back">← Use another account</button><p class="error" id="login-error"></p></form>`;
+        $("#mfa-code")?.focus();
+        $("#mfa-back").onclick = () => login();
+        $("#mfa-form").onsubmit = async (ev) => {
+          ev.preventDefault();
+          const verifyBtn = ev.target.querySelector('button[type="submit"]');
+          verifyBtn.disabled = true;
+          try {
+            await api("/login/verify-2fa", "POST", {
+              mfaToken: res.mfaToken,
+              code: new FormData(ev.target).get("code"),
+            });
+            sessionEpoch++;
+            await refresh();
+          } catch (err) {
+            if ($("#login-error")) $("#login-error").textContent = err.message;
+            else toast(err.message);
+          } finally {
+            verifyBtn.disabled = false;
+          }
+        };
+        return;
+      }
       sessionEpoch++;
       await refresh();
     } catch (err) {
       if ($("#login-error")) $("#login-error").textContent = err.message;
       else toast(err.message);
     } finally {
-      button.disabled = false;
+      if (button.isConnected) button.disabled = false;
     }
   };
 }
@@ -242,7 +276,7 @@ function render() {
     admin && state.storage
       ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
       : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
 }
 function view() {
@@ -478,7 +512,7 @@ function team() {
   return `<div class="teamgrid">${state.users
     .map((u) => {
       const leads = active().filter((l) => l.ownerId === u.id);
-      return `<article class="panel teamcard"><div class="avatar">${initials(u.name)}</div><h2>${esc(u.name)}</h2><p>${esc(u.email)}</p><span class="pill">${u.role} · ${u.active ? "Active" : "Inactive"}</span><div class="stats"><span><strong>${leads.length}</strong><br><span class="sub small">Assigned leads</span></span><span><strong>${money(leads.filter((l) => l.stage === "Won").reduce((s, l) => s + l.value, 0))}</strong><br><span class="sub small">Won revenue</span></span></div><div class="actions"><button data-edit-user="${u.id}">Edit account & access</button>${u.id !== state.user.id ? `<button data-user="${u.id}">${u.active ? "Deactivate" : "Activate"} access</button>` : ""}</div></article>`;
+      return `<article class="panel teamcard"><div class="avatar">${initials(u.name)}</div><h2>${esc(u.name)}</h2><p>${esc(u.email)}</p><div class="team-pills"><span class="pill">${u.role} · ${u.active ? "Active" : "Inactive"}</span><span class="pill ${u.twoFactorEnabled ? "mfa-on" : ""}">2FA: ${u.twoFactorEnabled ? "On" : "Off"}</span></div><div class="stats"><span><strong>${leads.length}</strong><br><span class="sub small">Assigned leads</span></span><span><strong>${money(leads.filter((l) => l.stage === "Won").reduce((s, l) => s + l.value, 0))}</strong><br><span class="sub small">Won revenue</span></span></div><div class="actions"><button data-edit-user="${u.id}">Edit account & access</button>${u.id !== state.user.id ? `<button data-user="${u.id}">${u.active ? "Deactivate" : "Activate"} access</button>` : ""}</div></article>`;
     })
     .join("")}</div>`;
 }
@@ -541,6 +575,9 @@ function bind() {
             break;
           case "import-csv":
             openImportCsv();
+            break;
+          case "my-2fa":
+            openMy2FA();
             break;
           case "my-password":
             openMyPassword();
@@ -1142,6 +1179,73 @@ function openMyPassword() {
     }
   };
 }
+async function openMy2FA() {
+  if (state.user?.twoFactorEnabled) {
+    show(
+      `<div class="modalhead"><div><div class="eyebrow">ACCOUNT SECURITY</div><h2>Two-factor authentication</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Two-factor authentication (<span class="pill mfa-on">Active</span>) is enabled on your account. Signing in requires a 6-digit OTP from your phone Authenticator app or a backup code.</p><form id="mfa-disable-form" class="sectiongap"><div class="formgrid"><label class="field">Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label class="field">Authenticator OTP or backup code<input name="code" autocomplete="one-time-code" required placeholder="123456"></label></div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="danger">Disable 2FA →</button></div></form></div>`,
+    );
+    $("#mfa-disable-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector("button");
+      button.disabled = true;
+      try {
+        const form = new FormData(e.target);
+        await api("/account/2fa/disable", "POST", {
+          currentPassword: form.get("currentPassword"),
+          code: form.get("code"),
+        });
+        await afterSave("Two-factor authentication disabled");
+      } catch (err) {
+        formError(e.target, err.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+    return;
+  }
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">ACCOUNT SECURITY</div><h2>Enable phone 2FA</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Generating QR code for your Authenticator app…</p></div>`,
+  );
+  try {
+    const setup = await api("/account/2fa/setup", "POST", {});
+    if (!modal.open) return;
+    modal.querySelector(".modalbody").innerHTML =
+      `<p class="sub">Scan this QR code using <strong>Google Authenticator</strong>, <strong>Microsoft Authenticator</strong>, or <strong>Authy</strong> on your phone. Or enter the setup key manually.</p><div class="qr-box"><img class="qr-img" src="${esc(setup.qrDataUrl)}" alt="2FA QR code"><div><div class="small sub">Manual setup key</div><code class="mono mfa-secret" id="mfa-secret">${esc(setup.secret)}</code></div></div><form id="mfa-enable-form" class="sectiongap"><label class="field">Enter the 6-digit OTP shown on your phone<input name="code" autocomplete="one-time-code" required placeholder="123456"></label><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="primary">Verify & enable 2FA →</button></div></form>`;
+    $("#mfa-enable-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const button = e.target.querySelector("button.primary");
+      button.disabled = true;
+      try {
+        const res = await api("/account/2fa/enable", "POST", {
+          code: new FormData(e.target).get("code"),
+        });
+        if (res.user) state.user = res.user;
+        const codes = res.backupCodes || [];
+        modal.querySelector(".modalbody").innerHTML =
+          `<p class="sub"><strong>Two-factor authentication is now enabled.</strong> Save these one-time backup codes safely — each works once if you lose access to your phone.</p><div class="backup-codes">${codes.map((c) => `<code>${esc(c)}</code>`).join("")}</div><div class="modalfoot"><button type="button" id="copy-backup-codes">Copy backup codes</button><button type="button" class="primary" id="mfa-enable-done">Done →</button></div>`;
+        $("#copy-backup-codes").onclick = async () => {
+          try {
+            await navigator.clipboard?.writeText(codes.join("\n"));
+            toast("Backup codes copied");
+          } catch {
+            toast("Select and copy the backup codes above");
+          }
+        };
+        $("#mfa-enable-done").onclick = async () => {
+          await afterSave("Two-factor authentication enabled");
+        };
+      } catch (err) {
+        formError(e.target, err.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+  } catch (err) {
+    if (modal.open)
+      modal.querySelector(".modalbody").innerHTML =
+        `<p class="error" role="alert">${esc(err.message)}</p>`;
+  }
+}
 function openUser(id) {
   if (state.user.role !== "admin") return;
   const u = state.users.find((u) => u.id === id) || {
@@ -1162,6 +1266,11 @@ function openUser(id) {
     archiveLeads: "Archive and restore leads",
     logActivities: "Log calls, notes and complete follow-ups",
   };
+  const canDelete = Boolean(id && u.id !== state.user.id);
+  const activeOthers = state.users.filter((x) => x.id !== id && x.active);
+  const deleteSection = canDelete
+    ? `<div class="danger-box sectiongap"><h2>Delete account</h2><p class="sub">Permanently removes ${esc(u.name)} and prevents future login. Their leads are reassigned so nothing is lost.</p>${activeOthers.length ? `<div class="danger-row"><label class="field">Reassign leads to<select id="delete-reassign">${activeOthers.map((x) => `<option value="${esc(x.id)}" ${x.id === state.user.id ? "selected" : ""}>${esc(x.name)} (${esc(x.role)})</option>`).join("")}</select></label><button type="button" class="danger" id="delete-user-btn">Delete account</button></div>` : `<p class="error" role="alert">Activate another teammate before deleting this account.</p>`}<p class="error" id="delete-error" role="alert"></p></div>`
+    : "";
   show(
     `<div class="modalhead"><div><div class="eyebrow">ADMIN CONTROL</div><h2>${id ? "Edit account & access" : "Add teammate"}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="user-form"><div class="formgrid">${field("Full name", "name", u.name)}${field("Work email", "email", u.email, "email")}<label class="field">Access role<select name="role" ${u.id === state.user.id ? "disabled" : ""}>${options(["sales", "admin"], u.role)}</select></label><label class="field">Account status<select name="active" ${u.id === state.user.id ? "disabled" : ""}><option value="true" ${u.active ? "selected" : ""}>Active</option><option value="false" ${!u.active ? "selected" : ""}>Inactive</option></select></label></div><div class="sectiongap"><h2>Sales account permissions</h2><p class="sub">Sales accounts see their assigned leads. Administrators always have full access across the workspace.</p><div class="permission-list">${Object.entries(
       labels,
@@ -1172,7 +1281,7 @@ function openUser(id) {
       )
       .join(
         "",
-      )}</div></div><div class="sectiongap"><h2>${id ? "Reset password" : "Set password"}</h2><p class="sub">${id ? "Leave blank to keep the current password. A reset signs this user out on every device." : "Use 12–200 characters. Share the password directly with your teammate."}</p><div class="formgrid"><label class="field">New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" ${id ? "" : "required"}></label><label class="field">Confirm password<input name="confirmPassword" type="password" autocomplete="new-password" ${id ? "" : "required"}></label></div>${id ? '<label class="permission-row"><input type="checkbox" name="revokeSessions"> Sign out all sessions</label>' : ""}</div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span class="sub small">Account changes are recorded in the audit history.</span><button class="primary">${id ? "Save account changes" : "Create account"} →</button></div></form></div>`,
+      )}</div></div><div class="sectiongap"><h2>${id ? "Reset password & security" : "Set password"}</h2><p class="sub">${id ? "Leave blank to keep the current password. A reset signs this user out on every device." : "Use 12–200 characters. Share the password directly with your teammate."}</p><div class="formgrid"><label class="field">New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" ${id ? "" : "required"}></label><label class="field">Confirm password<input name="confirmPassword" type="password" autocomplete="new-password" ${id ? "" : "required"}></label></div>${id ? '<label class="permission-row"><input type="checkbox" name="revokeSessions"> Sign out all sessions</label>' : ""}${id && u.twoFactorEnabled ? '<label class="permission-row"><input type="checkbox" name="reset2fa"> Reset two-factor authentication (2FA)</label>' : ""}</div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span class="sub small">Account changes are recorded in the audit history.</span><button class="primary">${id ? "Save account changes" : "Create account"} →</button></div></form>${deleteSection}</div>`,
   );
   const roleSelect = modal.querySelector('[name="role"]');
   const syncPermissions = () =>
@@ -1205,6 +1314,8 @@ function openUser(id) {
         );
       if (password) data.password = password;
       if (id) data.revokeSessions = form.get("revokeSessions") === "on";
+      if (id && u.twoFactorEnabled)
+        data.reset2fa = form.get("reset2fa") === "on";
       const result = await api(
         id ? "/users/" + id : "/users",
         id ? "PATCH" : "POST",
@@ -1222,6 +1333,33 @@ function openUser(id) {
       button.disabled = false;
     }
   };
+  const delBtn = $("#delete-user-btn");
+  if (delBtn) {
+    delBtn.onclick = async () => {
+      if (!delBtn.dataset.confirm) {
+        delBtn.dataset.confirm = "1";
+        delBtn.textContent = "Confirm delete account";
+        return;
+      }
+      delBtn.disabled = true;
+      if ($("#delete-error")) $("#delete-error").textContent = "";
+      try {
+        const res = await api("/users/" + id, "DELETE", {
+          reassignTo: $("#delete-reassign")?.value,
+        });
+        await afterSave(
+          `Account deleted${res.reassignedLeads ? ` (${res.reassignedLeads} leads reassigned)` : ""}`,
+        );
+      } catch (err) {
+        delete delBtn.dataset.confirm;
+        delBtn.textContent = "Delete account";
+        if ($("#delete-error")) $("#delete-error").textContent = err.message;
+        else toast(err.message);
+      } finally {
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    };
+  }
 }
 function exportCsv() {
   const admin = isAdmin();

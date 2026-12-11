@@ -333,3 +333,66 @@ test("editable lead created date and persistent custom fields across all leads",
   await expect(page.locator("#lead-table")).toContainText("Delhi");
   expect(errors).toEqual([]);
 });
+
+test("phone 2FA enrollment + login challenge and admin account deletion", async ({
+  page,
+}) => {
+  const { totpAtStep } = require("../lib/totp");
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  // Admin creates a dedicated user for 2FA + deletion E2E
+  await login(page, "admin@example.test", "/team");
+  await page.getByRole("button", { name: "Add teammate" }).click();
+  await page.getByLabel("Full name").fill("Recruiter Two");
+  await page.getByLabel("Work email").fill("recruiter2@example.test");
+  await page.getByLabel("New password").fill("recruiter-pass-123");
+  await page.getByLabel("Confirm password").fill("recruiter-pass-123");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.locator(".teamgrid")).toContainText("Recruiter Two");
+
+  // Sign out and sign in as Recruiter Two
+  await page.getByRole("button", { name: "Sign out" }).first().click();
+  await expect(page.getByLabel("Work email")).toBeVisible();
+  await page.getByLabel("Work email").fill("recruiter2@example.test");
+  await page.getByLabel("Password").fill("recruiter-pass-123");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(page.getByRole("button", { name: "Two-factor authentication" }).first()).toBeVisible();
+
+  // Enable phone 2FA via modal
+  await page.getByRole("button", { name: "Two-factor authentication" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".qr-img")).toBeVisible();
+  const secret = (await dialog.locator("#mfa-secret").textContent()).trim();
+  const step = Math.floor(Date.now() / 30000);
+  await dialog.getByLabel("Enter the 6-digit OTP shown on your phone").fill(totpAtStep(secret, step));
+  await dialog.getByRole("button", { name: "Verify & enable 2FA" }).click();
+  await expect(dialog.locator(".backup-codes code")).toHaveCount(8);
+  const backupCode = (await dialog.locator(".backup-codes code").first().textContent()).trim();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).not.toBeVisible();
+
+  // Sign out and verify 2FA OTP prompt blocks access until verified
+  await page.getByRole("button", { name: "Sign out" }).first().click();
+  await page.getByLabel("Work email").fill("recruiter2@example.test");
+  await page.getByLabel("Password").fill("recruiter-pass-123");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(page.getByLabel("Authenticator OTP or backup code")).toBeVisible();
+  await page.getByLabel("Authenticator OTP or backup code").fill(backupCode);
+  await page.getByRole("button", { name: "Verify & sign in" }).click();
+  await expect(page.getByRole("heading", { name: /Let’s move things forward/ })).toBeVisible();
+
+  // Admin signs in and deletes Recruiter Two cleanly
+  await page.getByRole("button", { name: "Sign out" }).first().click();
+  await login(page, "admin@example.test", "/team");
+  const recruiterCard = page.locator(".teamcard").filter({ hasText: "Recruiter Two" });
+  await expect(recruiterCard).toContainText("2FA: On");
+  await recruiterCard.getByRole("button", { name: "Edit account & access" }).click();
+  const editDialog = page.getByRole("dialog");
+  await editDialog.getByRole("button", { name: "Delete account" }).click();
+  await editDialog.getByRole("button", { name: "Confirm delete account" }).click();
+  await expect(editDialog).not.toBeVisible();
+  await expect(page.locator(".teamgrid")).not.toContainText("Recruiter Two");
+  expect(errors).toEqual([]);
+});

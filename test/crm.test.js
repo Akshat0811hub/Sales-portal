@@ -1028,3 +1028,208 @@ test("editable lead created date and workspace-wide custom fields", async () => 
   assert.equal(afterDel.customFields.length, 0);
   assert.equal(afterDel.leads[0].customFields?.[cfId], undefined);
 });
+
+test("phone authenticator 2FA setup, verify, replay guard, backup codes, disable, and admin reset", async () => {
+  const { totpAtStep } = require("../lib/totp");
+  const admin = await adminLogin();
+  let sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const setup = await request("/account/2fa/setup", "POST", {}, sales);
+  assert.equal(setup.status, 200);
+  assert.ok(setup.data.qrDataUrl.startsWith("data:image/png;base64,"));
+  assert.ok(setup.data.secret && setup.data.secret.length >= 16);
+
+  const step = Math.floor(Date.now() / 30000);
+  const code = totpAtStep(setup.data.secret, step);
+  const wrongCode = String((Number(code) + 1) % 1000000).padStart(6, "0");
+
+  assert.equal(
+    (await request("/account/2fa/enable", "POST", { code: wrongCode }, sales))
+      .status,
+    400,
+  );
+
+  const enable = await request("/account/2fa/enable", "POST", { code }, sales);
+  assert.equal(enable.status, 200);
+  assert.equal(enable.data.ok, true);
+  assert.equal(enable.data.backupCodes.length, 8);
+  assert.equal(enable.data.user.twoFactorEnabled, true);
+
+  const loginStep1 = await request("/login", "POST", {
+    email: "sales@test.com",
+    password: "test-password-123",
+  });
+  assert.equal(loginStep1.status, 200);
+  assert.equal(loginStep1.data.mfaRequired, true);
+  assert.ok(loginStep1.data.mfaToken);
+  assert.equal(loginStep1.cookie, undefined);
+
+  // Reusing the exact TOTP step used during enable must be rejected (replay guard)
+  assert.equal(
+    (
+      await request("/login/verify-2fa", "POST", {
+        mfaToken: loginStep1.data.mfaToken,
+        code,
+      })
+    ).status,
+    401,
+  );
+
+  // Logging in with a one-time backup code succeeds and sets session cookie
+  const backupCode = enable.data.backupCodes[0];
+  const verifyBackup = await request("/login/verify-2fa", "POST", {
+    mfaToken: loginStep1.data.mfaToken,
+    code: backupCode,
+  });
+  assert.equal(verifyBackup.status, 200);
+  assert.ok(verifyBackup.cookie);
+
+  // Used backup code cannot be reused
+  const loginStep2 = await request("/login", "POST", {
+    email: "sales@test.com",
+    password: "test-password-123",
+  });
+  assert.equal(
+    (
+      await request("/login/verify-2fa", "POST", {
+        mfaToken: loginStep2.data.mfaToken,
+        code: backupCode,
+      })
+    ).status,
+    401,
+  );
+
+  // Next TOTP step succeeds
+  const nextCode = totpAtStep(setup.data.secret, step + 1);
+  const verifyTotpStep = await request("/login/verify-2fa", "POST", {
+    mfaToken: loginStep2.data.mfaToken,
+    code: nextCode,
+  });
+  assert.equal(verifyTotpStep.status, 200);
+  assert.ok(verifyTotpStep.cookie);
+
+  // Admin can reset teammate 2FA cleanly
+  const adminReset = await request(
+    "/users/sales",
+    "PATCH",
+    { reset2fa: true },
+    admin,
+  );
+  assert.equal(adminReset.status, 200);
+  assert.equal(adminReset.data.user.twoFactorEnabled, false);
+
+  // Sales signs back in directly without 2FA and tests self-disable
+  sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+  const setup2 = await request("/account/2fa/setup", "POST", {}, sales);
+  assert.equal(setup2.status, 200);
+  const s2 = Math.floor(Date.now() / 30000);
+  const enable2 = await request(
+    "/account/2fa/enable",
+    "POST",
+    { code: totpAtStep(setup2.data.secret, s2) },
+    sales,
+  );
+  assert.equal(enable2.status, 200);
+  sales = enable2.cookie || sales;
+  assert.equal(
+    (
+      await request(
+        "/account/2fa/disable",
+        "POST",
+        {
+          currentPassword: "wrong-password",
+          code: totpAtStep(setup2.data.secret, s2 + 1),
+        },
+        sales,
+      )
+    ).status,
+    401,
+  );
+  const disabled = await request(
+    "/account/2fa/disable",
+    "POST",
+    {
+      currentPassword: "test-password-123",
+      code: totpAtStep(setup2.data.secret, s2 + 1),
+    },
+    sales,
+  );
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.data.user.twoFactorEnabled, false);
+});
+
+test("admin can delete teammate account and reassign leads", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const createdUser = await request(
+    "/users",
+    "POST",
+    {
+      name: "Temp Recruiter",
+      email: "temp@test.com",
+      role: "sales",
+      active: true,
+      password: "temp-password-123",
+    },
+    admin,
+  );
+  assert.equal(createdUser.status, 201);
+  const wsBefore = (await request("/workspace", "GET", undefined, admin)).data;
+  const tempId = wsBefore.users.find((u) => u.email === "temp@test.com").id;
+
+  const createdLead = await request(
+    "/leads",
+    "POST",
+    { name: "Temp User Lead", ownerId: tempId },
+    admin,
+  );
+  assert.equal(createdLead.status, 201);
+  const leadId = createdLead.data.lead.id;
+
+  assert.equal(
+    (await request("/users/" + tempId, "DELETE", { reassignTo: "sales" }, sales))
+      .status,
+    403,
+  );
+  assert.equal(
+    (await request("/users/admin", "DELETE", { reassignTo: "sales" }, admin))
+      .status,
+    400,
+  );
+
+  const deleted = await request(
+    "/users/" + tempId,
+    "DELETE",
+    { reassignTo: "sales" },
+    admin,
+  );
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.data.ok, true);
+  assert.equal(deleted.data.reassignedLeads, 1);
+
+  const ws = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.ok(!ws.users.some((u) => u.id === tempId));
+  assert.equal(ws.leads.find((l) => l.id === leadId).ownerId, "sales");
+
+  const tempLogin = await request("/login", "POST", {
+    email: "temp@test.com",
+    password: "temp-password-123",
+  });
+  assert.equal(tempLogin.status, 401);
+});

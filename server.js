@@ -2,6 +2,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const QRCode = require("qrcode");
 
 const config = require("./lib/config");
 const {
@@ -14,6 +15,7 @@ const {
   throttleClear,
   storageStats,
 } = require("./lib/storage");
+const totp = require("./lib/totp");
 const routes = require("./public/routes");
 const SECRET = config.secret;
 
@@ -61,7 +63,7 @@ function sign(payload) {
   const sig = crypto.createHmac("sha256", SECRET).update(b).digest("base64url");
   return b + "." + sig;
 }
-function unsign(token) {
+function unsign(token, expectedPurpose = "session") {
   if (!SECRET || typeof token !== "string") return null;
   const [b, sig, extra] = token.split(".");
   if (!b || !sig || extra !== undefined) return null;
@@ -74,7 +76,12 @@ function unsign(token) {
   if (a.length !== e.length || !crypto.timingSafeEqual(a, e)) return null;
   try {
     const p = JSON.parse(Buffer.from(b, "base64url").toString("utf8"));
+    const purposeOk =
+      expectedPurpose === "session"
+        ? !p?.purpose || p.purpose === "session"
+        : p?.purpose === expectedPurpose;
     return p &&
+      purposeOk &&
       typeof p.id === "string" &&
       Number.isInteger(p.v) &&
       Number.isFinite(p.exp) &&
@@ -110,6 +117,7 @@ const clean = (u) => ({
   email: u.email,
   role: u.role,
   active: u.active,
+  twoFactorEnabled: Boolean(u.totp?.enabled),
   permissions: permissionsFor(u),
 });
 const fail = (status, message) => {
@@ -287,15 +295,20 @@ const securityHeaders = {
   "Referrer-Policy": "same-origin",
   "Content-Security-Policy":
     "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+  ...(config.production
+    ? { "Strict-Transport-Security": "max-age=31536000; includeSubDomains" }
+    : {}),
 };
 const apiRoutes = [
   [/^\/api\/health$/, ["GET", "HEAD"]],
   [/^\/api\/login$/, ["POST"]],
+  [/^\/api\/login\/verify-2fa$/, ["POST"]],
   [/^\/api\/logout$/, ["POST"]],
   [/^\/api\/account\/password$/, ["POST"]],
+  [/^\/api\/account\/2fa\/(setup|enable|disable)$/, ["POST"]],
   [/^\/api\/(me|workspace)$/, ["GET", "HEAD"]],
   [/^\/api\/users$/, ["POST"]],
-  [/^\/api\/users\/[^/]+$/, ["PATCH"]],
+  [/^\/api\/users\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/custom-fields$/, ["POST"]],
   [/^\/api\/custom-fields\/[^/]+$/, ["DELETE"]],
   [/^\/api\/leads$/, ["POST"]],
@@ -421,14 +434,22 @@ const handler = async (req, res) => {
         )
           fail(403, "Cross-origin request blocked");
       }
+      const hasBody =
+        req.body !== undefined ||
+        Number(req.headers["content-length"] || 0) > 0;
       if (
+        (method !== "DELETE" || hasBody) &&
         !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")
       )
         fail(415, "Content-Type must be application/json");
     }
-    const payload = ["POST", "PATCH", "PUT"].includes(method)
-      ? await body(req)
-      : {};
+    const payload =
+      ["POST", "PATCH", "PUT"].includes(method) ||
+      (method === "DELETE" &&
+        (req.body !== undefined ||
+          Number(req.headers["content-length"] || 0) > 0))
+        ? await body(req)
+        : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
     let db = await load();
@@ -448,6 +469,20 @@ const handler = async (req, res) => {
       )
         fail(401, "Email or password is incorrect");
       await clearAccountThrottle(email);
+      if (user.totp?.enabled) {
+        const mfaToken = sign({
+          id: user.id,
+          v: user.sessionVersion || 0,
+          purpose: "mfa",
+          nonce: crypto.randomUUID(),
+          exp: now + 300000,
+        });
+        return reply(200, {
+          mfaRequired: true,
+          mfaToken,
+          userName: user.name,
+        });
+      }
       const token = sign({
         id: user.id,
         v: user.sessionVersion || 0,
@@ -458,6 +493,66 @@ const handler = async (req, res) => {
         200,
         { user: clean(user) },
         { "Set-Cookie": `crm_session=${token}${cookieFlags()}; Max-Age=43200` },
+      );
+    }
+    if (route === "/api/login/verify-2fa" && method === "POST") {
+      const now = Date.now();
+      const b = payload;
+      const challenge = unsign(b.mfaToken, "mfa");
+      if (!challenge)
+        fail(401, "2FA session expired. Sign in with password again.");
+      const mfaKey = config.kvKey + ":mfa:" + tokenKey(challenge.id);
+      if (await throttleCheck(mfaKey, 10, 900000))
+        fail(429, "Too many 2FA attempts. Try again in 15 minutes.");
+      const targetUser = db.users.find(
+        (u) => u.id === challenge.id && u.active,
+      );
+      if (
+        !targetUser ||
+        !targetUser.totp?.enabled ||
+        (targetUser.sessionVersion || 0) !== challenge.v
+      )
+        fail(401, "Account 2FA is no longer valid. Please sign in again.");
+      const rawCode = text(b.code, 32);
+      const secretBase32 = totp.decryptSecret(
+        targetUser.totp.secretEnc,
+        SECRET,
+      );
+      const totpCheck = totp.verifyTotp(
+        secretBase32,
+        rawCode,
+        targetUser.totp.lastUsedStep ?? -1,
+        now,
+      );
+      if (totpCheck.ok) {
+        targetUser.totp.lastUsedStep = totpCheck.step;
+      } else {
+        const hashes = Array.isArray(targetUser.totp.backupHashes)
+          ? targetUser.totp.backupHashes
+          : [];
+        const matchIdx = hashes.findIndex((h) =>
+          totp.verifyBackupCode(rawCode, h),
+        );
+        if (matchIdx === -1)
+          fail(401, "Invalid authenticator or backup code");
+        hashes.splice(matchIdx, 1);
+        targetUser.totp.backupHashes = hashes;
+        audit(db, targetUser, "Signed in using a 2FA backup code");
+      }
+      await persist(db);
+      await throttleClear(mfaKey);
+      const sessionToken = sign({
+        id: targetUser.id,
+        v: targetUser.sessionVersion || 0,
+        nonce: crypto.randomUUID(),
+        exp: now + 43200000,
+      });
+      return reply(
+        200,
+        { user: clean(targetUser) },
+        {
+          "Set-Cookie": `crm_session=${sessionToken}${cookieFlags()}; Max-Age=43200`,
+        },
       );
     }
     const token = (req.headers.cookie || "").match(
@@ -521,6 +616,101 @@ const handler = async (req, res) => {
       return reply(
         200,
         { ok: true },
+        {
+          "Set-Cookie": `crm_session=${nextToken}${cookieFlags()}; Max-Age=43200`,
+        },
+      );
+    }
+    if (route === "/api/account/2fa/setup" && method === "POST") {
+      const secretBase32 = totp.generateSecret();
+      const otpauthUrl = totp.otpauthUri({
+        email: user.email,
+        secret: secretBase32,
+      });
+      user.totpPending = {
+        secretEnc: totp.encryptSecret(secretBase32, SECRET),
+        exp: Date.now() + 600000,
+      };
+      await persist(db);
+      const qrDataUrl = await QRCode.toDataURL(otpauthUrl, {
+        width: 220,
+        margin: 1,
+      });
+      return reply(200, {
+        qrDataUrl,
+        secret: secretBase32,
+        otpauthUrl,
+      });
+    }
+    if (route === "/api/account/2fa/enable" && method === "POST") {
+      if (!user.totpPending || user.totpPending.exp <= Date.now())
+        fail(400, "2FA setup expired. Start setup again.");
+      const secretBase32 = totp.decryptSecret(
+        user.totpPending.secretEnc,
+        SECRET,
+      );
+      const check = totp.verifyTotp(secretBase32, text(payload.code, 16), -1);
+      if (!check.ok)
+        fail(400, "Invalid 6-digit code. Check your phone clock and try again.");
+      const { plainCodes, hashedCodes } = totp.generateBackupCodes(8);
+      user.totp = {
+        enabled: true,
+        secretEnc: user.totpPending.secretEnc,
+        lastUsedStep: check.step,
+        backupHashes: hashedCodes,
+        enabledAt: stamp(),
+      };
+      delete user.totpPending;
+      user.sessionVersion = (user.sessionVersion || 0) + 1;
+      audit(db, user, "Enabled 2FA on account");
+      await persist(db);
+      const nextToken = sign({
+        id: user.id,
+        v: user.sessionVersion,
+        nonce: crypto.randomUUID(),
+        exp: Date.now() + 43200000,
+      });
+      return reply(
+        200,
+        { ok: true, backupCodes: plainCodes, user: clean(user) },
+        {
+          "Set-Cookie": `crm_session=${nextToken}${cookieFlags()}; Max-Age=43200`,
+        },
+      );
+    }
+    if (route === "/api/account/2fa/disable" && method === "POST") {
+      if (!user.totp?.enabled) fail(400, "2FA is not enabled");
+      if (
+        typeof payload.currentPassword !== "string" ||
+        !verify(payload.currentPassword, user.passwordHash)
+      )
+        fail(401, "Current password is incorrect");
+      const rawCode = text(payload.code, 32);
+      const secretBase32 = totp.decryptSecret(user.totp.secretEnc, SECRET);
+      const check = totp.verifyTotp(
+        secretBase32,
+        rawCode,
+        user.totp.lastUsedStep ?? -1,
+      );
+      const backupMatch = (user.totp.backupHashes || []).some((h) =>
+        totp.verifyBackupCode(rawCode, h),
+      );
+      if (!check.ok && !backupMatch)
+        fail(401, "Invalid authenticator or backup code");
+      delete user.totp;
+      delete user.totpPending;
+      user.sessionVersion = (user.sessionVersion || 0) + 1;
+      audit(db, user, "Disabled 2FA on account");
+      await persist(db);
+      const nextToken = sign({
+        id: user.id,
+        v: user.sessionVersion,
+        nonce: crypto.randomUUID(),
+        exp: Date.now() + 43200000,
+      });
+      return reply(
+        200,
+        { ok: true, user: clean(user) },
         {
           "Set-Cookie": `crm_session=${nextToken}${cookieFlags()}; Max-Age=43200`,
         },
@@ -675,19 +865,33 @@ const handler = async (req, res) => {
         typeof b.revokeSessions !== "boolean"
       )
         fail(400, "Invalid session action");
+      if (b.reset2fa !== undefined && typeof b.reset2fa !== "boolean")
+        fail(400, "Invalid 2FA reset option");
+      const resetting2fa = Boolean(
+        b.reset2fa && (target.totp || target.totpPending),
+      );
+      if (resetting2fa) {
+        delete next.totp;
+        delete next.totpPending;
+      }
       const changed = Object.keys(next).filter(
         (k) => JSON.stringify(next[k]) !== JSON.stringify(target[k]),
       );
-      if (!changed.length && !b.revokeSessions)
+      if (!changed.length && !b.revokeSessions && !resetting2fa)
         fail(400, "No account changes supplied");
       const revoke =
         b.revokeSessions ||
+        resetting2fa ||
         changed.some((k) =>
           ["passwordHash", "role", "active", "permissions", "email"].includes(
             k,
           ),
         );
       Object.assign(target, next);
+      if (resetting2fa) {
+        delete target.totp;
+        delete target.totpPending;
+      }
       if (revoke) target.sessionVersion = (target.sessionVersion || 0) + 1;
       audit(
         db,
@@ -698,6 +902,7 @@ const handler = async (req, res) => {
           changed
             .filter((k) => k !== "legacyOwnerName")
             .map((k) => (k === "passwordHash" ? "password reset" : k))
+            .concat(resetting2fa ? ["reset 2FA"] : [])
             .concat(b.revokeSessions ? ["signed out all sessions"] : [])
             .join(", "),
       );
@@ -707,6 +912,44 @@ const handler = async (req, res) => {
         user: clean(target),
         signInRequired: Boolean(revoke && target.id === user.id),
       });
+    }
+    if (/^\/api\/users\/[^/]+$/.test(route) && req.method === "DELETE") {
+      if (user.role !== "admin") fail(403, "Administrator access required");
+      const id = route.split("/")[3];
+      const idx = db.users.findIndex((u) => u.id === id);
+      if (idx === -1) fail(404, "User not found");
+      const target = db.users[idx];
+      if (target.id === user.id)
+        fail(400, "You cannot delete your own administrator account");
+      if (
+        target.role === "admin" &&
+        db.users.filter(
+          (u) => u.role === "admin" && u.active && u.id !== target.id,
+        ).length === 0
+      )
+        fail(400, "At least one active administrator account is required");
+      const reassignTo = text(payload.reassignTo) || user.id;
+      const recipient = db.users.find(
+        (u) => u.id === reassignTo && u.id !== target.id && u.active,
+      );
+      if (!recipient)
+        fail(400, "Choose an active teammate to reassign leads to");
+      let reassignedLeads = 0;
+      for (const l of db.leads) {
+        if (l.ownerId === target.id) {
+          l.ownerId = recipient.id;
+          l.updatedAt = stamp(l.updatedAt);
+          reassignedLeads++;
+        }
+      }
+      db.users.splice(idx, 1);
+      audit(
+        db,
+        user,
+        `Deleted account ${target.name} (${target.email}); reassigned ${reassignedLeads} leads to ${recipient.name}`,
+      );
+      await persist(db);
+      return reply(200, { ok: true, reassignedLeads });
     }
     if (route === "/api/leads/bulk" && req.method === "POST") {
       requirePermission(user, "createLeads");
