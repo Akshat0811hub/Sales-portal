@@ -516,6 +516,47 @@ const options = (values, current) =>
     .join("");
 const empty = (title, detail) =>
   `<div class="empty"><strong>${title}</strong>${detail}</div>`;
+const eyeIcon = (visible) =>
+  visible
+    ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+function enhancePasswords(root) {
+  if (!root) return;
+  root.querySelectorAll('input[type="password"]').forEach((input) => {
+    if (input.dataset.pwEnhanced) return;
+    input.dataset.pwEnhanced = "1";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-toggle";
+    btn.setAttribute("aria-label", "Show value");
+    btn.title = "Show value";
+    btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = eyeIcon(false);
+    const parent = input.parentElement;
+    if (parent?.tagName === "LABEL") {
+      const host = document.createElement("div");
+      host.className =
+        "pw-host" + (parent.classList.contains("wide") ? " wide" : "");
+      parent.classList.add("pw-label");
+      parent.parentElement.insertBefore(host, parent);
+      host.append(parent, btn);
+    } else if (parent) {
+      const wrap = document.createElement("div");
+      wrap.className = "pw-wrap";
+      parent.insertBefore(wrap, input);
+      wrap.append(input, btn);
+    }
+    btn.onclick = () => {
+      const showPw = input.type === "password";
+      input.type = showPw ? "text" : "password";
+      btn.setAttribute("aria-label", showPw ? "Hide value" : "Show value");
+      btn.title = showPw ? "Hide value" : "Show value";
+      btn.setAttribute("aria-pressed", String(showPw));
+      btn.innerHTML = eyeIcon(showPw);
+      input.focus({ preventScroll: true });
+    };
+  });
+}
 function login(message = "") {
   stopNotifTimers();
   notifOpen = false;
@@ -531,6 +572,7 @@ function login(message = "") {
   modal.innerHTML = "";
   app.onclick = app.onchange = null;
   app.innerHTML = `<div class="login"><section class="login-art"><div class="brand"><i></i>orbit<span class="small"> / SALES</span></div><div><div class="eyebrow">Less friction. More connection.</div><h1>Good relationships.<br>Great outcomes.</h1><p>A calmer place to move conversations forward. Your leads, next steps and team, in one thoughtful workspace.</p></div><div class="small">SALES WORKSPACE · BUILT FOR MOMENTUM</div></section><section class="login-form"><form id="login"><div class="eyebrow">ORBIT / SALES WORKSPACE</div><h1>Welcome back.</h1><p class="sub">Your next opportunity starts here.</p><label for="email">Work email</label><input id="email" type="email" name="email" autocomplete="username" required placeholder="you@company.com"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required placeholder="Enter your password"><button class="primary">Sign in to workspace →</button><p class="error" id="login-error">${esc(message)}</p><p class="sub small">An invitation-only workspace. Contact your administrator for access.</p></form></section></div>`;
+  enhancePasswords(app);
   $("#login").onsubmit = async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button");
@@ -1133,6 +1175,7 @@ function show(html) {
   heading.id = "dialog-title";
   modal.setAttribute("aria-labelledby", heading.id);
   modal.showModal();
+  enhancePasswords(modal);
   modal.querySelector("[data-close]").onclick = () => modal.close();
 }
 function customFieldHtml(cf, value = "", allowDelete = false) {
@@ -1196,7 +1239,7 @@ function openLead(id, prefill = null) {
             )
             .join("")}</select></label>`
         : ""
-    }${field("Lead created (optional, your local time)", "createdAt", initialCreatedLocal, "datetime-local")}${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div><label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div>${addFieldBox}<datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    }${field("Lead created (optional, your local time)", "createdAt", initialCreatedLocal, "datetime-local")}${field("Next follow-up (your local time)", "followUpAt", localDate(l.followUpAt), "datetime-local")}${field("Target close date", "expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${field("Tags (comma separated)", "tags", l.tags || "")}${field("Lost reason (if Lost)", "lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div><label class="field wide">Notes<textarea name="notes">${esc(l.notes)}</textarea></label></div>${addFieldBox}<datalist id="source-list"><option value="Website"><option value="WhatsApp"><option value="Referral"><option value="LinkedIn"><option value="Cold Call"><option value="Inbound Email"><option value="Partner"><option value="Walk-in"></datalist><datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting", "follow-up"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
   let cfDirty = false;
   modal.addEventListener(
@@ -1308,7 +1351,10 @@ function openLead(id, prefill = null) {
         "#lead-form input, #lead-form select, #lead-form textarea, #lead-form button.primary",
       )
       .forEach((el) => (el.disabled = true));
-  if (!can("archiveLeads") && $("#archive")) $("#archive").disabled = true;
+  if (!can("archiveLeads")) {
+    if ($("#archive")) $("#archive").disabled = true;
+    if ($("#delete-lead")) $("#delete-lead").disabled = true;
+  }
   if (!can("logActivities"))
     modal
       .querySelectorAll(
@@ -1360,6 +1406,25 @@ function openLead(id, prefill = null) {
       toast(err.message);
     } finally {
       if (e.target.isConnected) e.target.disabled = !can("archiveLeads");
+    }
+  });
+  $("#delete-lead")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!btn.dataset.confirm) {
+      btn.dataset.confirm = "1";
+      btn.textContent = "Confirm delete";
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api("/leads/" + id, "DELETE", { updatedAt: l.updatedAt });
+      await afterSave("Lead deleted");
+    } catch (err) {
+      delete btn.dataset.confirm;
+      btn.textContent = "Delete lead";
+      formError($("#lead-form"), err.message);
+    } finally {
+      if (btn.isConnected) btn.disabled = !can("archiveLeads");
     }
   });
   if (id)

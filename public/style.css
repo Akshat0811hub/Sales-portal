@@ -1393,6 +1393,52 @@ button.storage-pill {
   align-items: center;
   gap: 8px;
 }
+.modalfoot-left {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pw-wrap,
+.pw-host {
+  position: relative;
+}
+.pw-host.wide {
+  grid-column: 1/-1;
+}
+.pw-wrap input,
+.pw-label input {
+  width: 100%;
+  padding-right: 40px;
+}
+button.pw-toggle,
+.login-form button.pw-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pw-host > button.pw-toggle {
+  top: auto;
+  bottom: 5px;
+  transform: none;
+}
+button.pw-toggle:hover,
+.login-form button.pw-toggle:hover {
+  color: var(--green);
+  background: #edf1e5;
+}
 .cf-box input {
   flex: 1;
   min-width: 180px;

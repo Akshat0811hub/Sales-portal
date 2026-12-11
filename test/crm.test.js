@@ -1235,3 +1235,114 @@ test("admin can delete teammate account and reassign leads", async () => {
   });
   assert.equal(tempLogin.status, 401);
 });
+
+test("delete lead enforces ownership, archiveLeads permission, and concurrency", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const created = await request(
+    "/leads",
+    "POST",
+    { name: "Deletable Lead", ownerId: "admin" },
+    admin,
+  );
+  assert.equal(created.status, 201);
+  const lead = created.data.lead;
+
+  // Sales user cannot delete another owner's lead
+  assert.equal(
+    (
+      await request(
+        "/leads/" + lead.id,
+        "DELETE",
+        { updatedAt: lead.updatedAt },
+        sales,
+      )
+    ).status,
+    403,
+  );
+
+  // Stale updatedAt rejected with 409
+  assert.equal(
+    (
+      await request(
+        "/leads/" + lead.id,
+        "DELETE",
+        { updatedAt: "2020-01-01T00:00:00.000Z" },
+        admin,
+      )
+    ).status,
+    409,
+  );
+
+  // Admin can delete permanently
+  const deleted = await request(
+    "/leads/" + lead.id,
+    "DELETE",
+    { updatedAt: lead.updatedAt },
+    admin,
+  );
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.data.ok, true);
+
+  const ws = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.ok(!ws.leads.some((l) => l.id === lead.id));
+  assert.equal(
+    (await request("/leads/" + lead.id, "DELETE", undefined, admin)).status,
+    404,
+  );
+
+  // Sales rep with archiveLeads disabled cannot delete own lead; enabled can delete
+  const salesLead = (
+    await request("/leads", "POST", { name: "Sales Deletable" }, sales)
+  ).data.lead;
+  assert.equal(
+    (
+      await request(
+        "/users/sales",
+        "PATCH",
+        { permissions: { archiveLeads: false } },
+        admin,
+      )
+    ).status,
+    200,
+  );
+  const salesAfterRevoke = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+  assert.equal(
+    (await request("/leads/" + salesLead.id, "DELETE", undefined, salesAfterRevoke))
+      .status,
+    403,
+  );
+  assert.equal(
+    (
+      await request(
+        "/users/sales",
+        "PATCH",
+        { permissions: { archiveLeads: true } },
+        admin,
+      )
+    ).status,
+    200,
+  );
+  const salesRestored = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+  assert.equal(
+    (await request("/leads/" + salesLead.id, "DELETE", undefined, salesRestored))
+      .status,
+    200,
+  );
+});

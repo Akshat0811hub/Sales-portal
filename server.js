@@ -313,7 +313,7 @@ const apiRoutes = [
   [/^\/api\/custom-fields\/[^/]+$/, ["DELETE"]],
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
-  [/^\/api\/leads\/[^/]+$/, ["PATCH"]],
+  [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
 ];
 const tokenKey = (token) =>
@@ -1120,6 +1120,17 @@ const handler = async (req, res) => {
         });
         db.leads[index] = lead;
         audit(db, user, "Updated " + lead.name, id);
+      } else if (req.method === "DELETE") {
+        requirePermission(user, "archiveLeads");
+        if (
+          payload?.updatedAt !== undefined &&
+          payload.updatedAt !== lead.updatedAt
+        )
+          fail(409, "This lead changed. Refresh and try again.");
+        db.leads.splice(index, 1);
+        audit(db, user, "Deleted lead " + lead.name, id);
+        await persist(db);
+        return reply(200, { ok: true, id });
       } else fail(405, "Method not allowed");
       lead.updatedAt = stamp(lead.updatedAt);
       await persist(db);

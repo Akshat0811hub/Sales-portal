@@ -452,3 +452,47 @@ test("follow-up notification bell, live alert banner, quick done and mark read",
   await storageDialog.getByRole("button", { name: "Close dialog" }).click();
   expect(errors).toEqual([]);
 });
+
+test("password eye toggle and delete button in edit lead work", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  await page.goto("/leads");
+  const pwInput = page.getByLabel("Password", { exact: true });
+  await pwInput.fill("browser-test-password");
+  await expect(pwInput).toHaveAttribute("type", "password");
+  await page.getByRole("button", { name: "Show value" }).click();
+  await expect(pwInput).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Hide value" }).click();
+  await expect(pwInput).toHaveAttribute("type", "password");
+
+  await page.getByLabel("Work email", { exact: true }).fill("admin@example.test");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await expect(page.locator(".layout")).toBeVisible();
+
+  // Check eye toggle inside Change Password dialog too
+  await page.getByRole("button", { name: "Change password" }).first().click();
+  const pwDialog = page.getByRole("dialog");
+  await expect(pwDialog.getByRole("button", { name: "Show value" })).toHaveCount(3);
+  await pwDialog.getByRole("button", { name: "Show value" }).first().click();
+  await expect(pwDialog.getByLabel("Current password")).toHaveAttribute("type", "text");
+  await pwDialog.getByRole("button", { name: "Close dialog" }).click();
+
+  // Create a lead and delete it via Edit lead -> Delete lead -> Confirm delete
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Contact person").fill("Lead To Delete Permanently");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(page.locator("#lead-table")).toContainText("Lead To Delete Permanently");
+
+  await page.locator("#lead-table").getByRole("button", { name: "Lead To Delete Permanently" }).click();
+  const editDialog = page.getByRole("dialog");
+  await expect(editDialog.getByRole("button", { name: "Archive lead" })).toBeVisible();
+  await editDialog.getByRole("button", { name: "Delete lead" }).click();
+  await editDialog.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(editDialog).not.toBeVisible();
+  await expect(page.locator("#lead-table")).not.toContainText("Lead To Delete Permanently");
+  expect(errors).toEqual([]);
+});
