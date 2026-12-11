@@ -396,3 +396,50 @@ test("phone 2FA enrollment + login challenge and admin account deletion", async 
   await expect(page.locator(".teamgrid")).not.toContainText("Recruiter Two");
   expect(errors).toEqual([]);
 });
+
+test("follow-up notification bell, live alert banner, quick done and mark read", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/leads");
+
+  const toLocalInput = (ms) => {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+
+  // Create a follow-up that just became due (2 minutes ago)
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Contact person").fill("Immediate Due Client");
+  await page.getByLabel("Next follow-up").fill(toLocalInput(Date.now() - 2 * 60000));
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+
+  await expect(page.locator("#alert-banner")).toBeVisible();
+  await expect(page.locator("#alert-banner")).toContainText("Immediate Due Client");
+  await expect(page.locator("#notif-badge")).toBeVisible();
+
+  // Create a follow-up coming up in 8 minutes
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Contact person").fill("Upcoming Soon Client");
+  await page.getByLabel("Next follow-up").fill(toLocalInput(Date.now() + 8 * 60000));
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+
+  // Open bell panel and inspect both alerts + complete the due one directly
+  await page.getByRole("button", { name: "Follow-up notifications" }).click();
+  const panel = page.locator("#notif-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Immediate Due Client");
+  await expect(panel).toContainText("Upcoming Soon Client");
+  await panel.locator("[data-followup]").filter({ hasText: "Immediate Due Client" }).getByRole("button", { name: /Done/ }).click();
+  await expect(panel.locator("[data-followup]").filter({ hasText: "Immediate Due Client" })).toHaveCount(0);
+  await expect(panel.locator("[data-followup]").filter({ hasText: "Upcoming Soon Client" })).toHaveCount(1);
+
+  // Mark remaining upcoming notification as read
+  await panel.getByRole("button", { name: "Mark all read" }).click();
+  await expect(page.locator("#notif-badge")).toBeHidden();
+  expect(errors).toEqual([]);
+});

@@ -15,7 +15,10 @@ let state = { leads: [], users: [], stages: [], audit: [], customFields: [] },
   pipelineOwner = "";
 const PAGE_SIZE = 50;
 let sessionEpoch = 0,
-  refreshVersion = 0;
+  refreshVersion = 0,
+  notifOpen = false,
+  notifInterval = null,
+  pollInterval = null;
 const isAdmin = () => state.user?.role === "admin";
 
 const esc = (v) =>
@@ -95,6 +98,269 @@ function toast(message) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => $("#toast").classList.remove("show"), 4000);
 }
+function readNotifSet(prefix) {
+  try {
+    const raw = localStorage.getItem(`${prefix}_${state.user?.id || "anon"}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeNotifSet(prefix, set) {
+  try {
+    localStorage.setItem(
+      `${prefix}_${state.user?.id || "anon"}`,
+      JSON.stringify([...set].slice(-400)),
+    );
+  } catch {}
+}
+const notifSoundEnabled = () => {
+  try {
+    return localStorage.getItem("orbit_notif_sound") !== "off";
+  } catch {
+    return true;
+  }
+};
+function playNotifChime() {
+  if (!notifSoundEnabled()) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.12 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.12);
+      osc.stop(now + idx * 0.12 + 0.3);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 800);
+  } catch {}
+}
+function notifItems() {
+  if (!state.user) return { urgent: [], later: [], unreadCount: 0, all: [] };
+  const now = Date.now(),
+    soonCutoff = now + 15 * 60000,
+    ack = readNotifSet("orbit_notif_ack"),
+    items = [];
+  for (const l of pending()) {
+    const t = Date.parse(l.followUpAt);
+    if (!Number.isFinite(t)) continue;
+    let bucket = null,
+      statusText = "";
+    if (t <= now) {
+      bucket = "due";
+      statusText = now - t < 15 * 60000 ? "Due now" : "Overdue";
+    } else if (t <= soonCutoff) {
+      bucket = "soon";
+      statusText = `In ${Math.max(1, Math.ceil((t - now) / 60000))}m`;
+    } else if (isDueToday(l)) {
+      bucket = "today";
+      statusText = "Later today";
+    }
+    if (!bucket) continue;
+    const key = `${l.id}:${l.followUpAt}:${bucket}`;
+    items.push({
+      lead: l,
+      leadId: l.id,
+      timeMs: t,
+      bucket,
+      urgent: bucket === "due" || bucket === "soon",
+      unread: (bucket === "due" || bucket === "soon") && !ack.has(key),
+      statusText,
+      key,
+    });
+  }
+  const due = items
+    .filter((x) => x.bucket === "due")
+    .sort((a, b) => b.timeMs - a.timeMs);
+  const soon = items
+    .filter((x) => x.bucket === "soon")
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const later = items
+    .filter((x) => x.bucket === "today")
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const urgent = [...due, ...soon];
+  return {
+    due,
+    soon,
+    urgent,
+    later,
+    all: [...urgent, ...later],
+    unreadCount: urgent.filter((x) => x.unread).length,
+  };
+}
+function hideAlertBanner() {
+  const banner = $("#alert-banner");
+  if (!banner) return;
+  banner.hidden = true;
+  banner.innerHTML = "";
+}
+function showAlertBanner(item) {
+  const banner = $("#alert-banner");
+  if (!banner || !state.user) return;
+  const l = item.lead;
+  banner.innerHTML = `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(l.name)}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
+  banner.hidden = false;
+  $("#alert-banner-close").onclick = () => {
+    const ack = readNotifSet("orbit_notif_ack");
+    ack.add(item.key);
+    writeNotifSet("orbit_notif_ack", ack);
+    hideAlertBanner();
+    updateNotifUI();
+  };
+  $("#alert-banner-open").onclick = () => {
+    const ack = readNotifSet("orbit_notif_ack");
+    ack.add(item.key);
+    writeNotifSet("orbit_notif_ack", ack);
+    hideAlertBanner();
+    openLead(l.id);
+    updateNotifUI();
+  };
+  $("#alert-banner-done")?.addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    try {
+      await api("/leads/" + l.id + "/activities", "POST", {
+        type: "follow-up",
+        text: "Follow-up completed",
+        completeFollowUp: true,
+        updatedAt: l.updatedAt,
+      });
+      hideAlertBanner();
+      await refresh();
+      toast("Follow-up marked complete");
+    } catch (err) {
+      toast(err.message);
+      ev.target.disabled = false;
+    }
+  });
+}
+function renderNotifPanel() {
+  const panel = $("#notif-panel");
+  if (!panel) return;
+  panel.hidden = !notifOpen;
+  const btn = app.querySelector('[data-action="notifications"]');
+  if (btn) btn.setAttribute("aria-expanded", notifOpen ? "true" : "false");
+  if (!notifOpen) return;
+  const { due, soon, later, all, unreadCount } = notifItems();
+  const hasNotifApi = typeof Notification !== "undefined";
+  const perm = hasNotifApi ? Notification.permission : "unsupported";
+  const browserBtn = !hasNotifApi
+    ? ""
+    : perm === "default"
+      ? `<button type="button" class="mini-btn" data-action="enable-browser-notifs">🔔 Allow desktop alerts</button>`
+      : perm === "granted"
+        ? `<span class="pill mfa-on">Desktop alerts: On</span>`
+        : `<span class="sub small">Desktop alerts blocked in browser</span>`;
+  const rowHtml = (x) =>
+    `<div class="notif-item ${x.unread ? "unread" : ""}" data-followup="${x.leadId}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(x.lead.name)}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.service || "Follow-up")} · ${esc(owner(x.lead.ownerId))}</div><div class="notif-item-meta"><span class="pill ${x.bucket}">${esc(x.statusText)}</span><span class="sub small">${esc(date(x.lead.followUpAt))}</span></div></div>${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${x.leadId}" title="Mark follow-up complete">✓ Done</button>` : ""}</div>`;
+  const sections = [
+    ["Due now & overdue", due],
+    ["Starting within 15 min", soon],
+    ["Later today", later],
+  ]
+    .filter(([, list]) => list.length)
+    .map(
+      ([label, list]) =>
+        `<div class="notif-group">${label} (${list.length})</div>${list.map(rowHtml).join("")}`,
+    )
+    .join("");
+  const recentAudit =
+    isAdmin() && state.audit?.length
+      ? `<div class="notif-group">Recent workspace activity</div>${state.audit
+          .slice(0, 4)
+          .map(
+            (a) =>
+              `<div class="notif-item"><div class="notif-item-main"><strong>${esc(a.actor)}</strong> <span class="small">${esc(a.action)}</span><div class="sub small">${esc(date(a.time))}</div></div></div>`,
+          )
+          .join("")}`
+      : "";
+  panel.innerHTML = `<div class="notif-head"><strong>Follow-up reminders</strong>${unreadCount ? `<button type="button" class="mini-btn" data-action="mark-notifs-read">Mark all read</button>` : '<span class="sub small">All caught up</span>'}</div><div class="notif-controls">${browserBtn}<button type="button" class="mini-btn" data-action="toggle-notif-sound">${notifSoundEnabled() ? "🔊 Sound On" : "🔇 Muted"}</button></div>${sections || (!recentAudit ? empty("No due follow-ups", "Scheduled follow-ups trigger alerts here and on your browser.") : "")}${all.length ? "" : recentAudit ? "" : ""}${recentAudit}`;
+}
+function updateNotifUI() {
+  const badge = $("#notif-badge");
+  const { unreadCount } = notifItems();
+  if (badge) {
+    badge.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+    badge.hidden = unreadCount === 0;
+  }
+  renderNotifPanel();
+}
+function checkFollowUpAlerts(initialLoad = false) {
+  if (!state.user) return;
+  const now = Date.now();
+  const { urgent } = notifItems();
+  const ack = readNotifSet("orbit_notif_ack");
+  const fired = readNotifSet("orbit_notif_fired");
+  let newlyFired = null;
+  for (const item of urgent) {
+    if (ack.has(item.key) || fired.has(item.key)) continue;
+    const isAncientOverdue = initialLoad && now - item.timeMs > 2 * 3600000;
+    fired.add(item.key);
+    if (!isAncientOverdue && !newlyFired) newlyFired = item;
+  }
+  writeNotifSet("orbit_notif_fired", fired);
+  updateNotifUI();
+  if (newlyFired) {
+    showAlertBanner(newlyFired);
+    playNotifChime();
+    if (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      try {
+        const n = new Notification(
+          `Orbit Follow-up (${newlyFired.statusText})`,
+          {
+            body: `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
+            tag: newlyFired.key,
+          },
+        );
+        n.onclick = () => {
+          window.focus();
+          openLead(newlyFired.leadId);
+          n.close();
+        };
+      } catch {}
+    }
+  }
+}
+function stopNotifTimers() {
+  clearInterval(notifInterval);
+  clearInterval(pollInterval);
+  notifInterval = null;
+  pollInterval = null;
+}
+function ensureNotifTimers() {
+  if (!notifInterval)
+    notifInterval = setInterval(() => {
+      if (state.user) checkFollowUpAlerts(false);
+    }, 15000);
+  if (!pollInterval)
+    pollInterval = setInterval(async () => {
+      if (
+        !state.user ||
+        modal.open ||
+        document.visibilityState === "hidden"
+      )
+        return;
+      const epoch = sessionEpoch;
+      try {
+        const ws = await api("/workspace");
+        if (!ws?.user || epoch !== sessionEpoch) return;
+        state = ws;
+        checkFollowUpAlerts(false);
+      } catch {}
+    }, 60000);
+}
 async function api(url, method = "GET", data) {
   const epoch = sessionEpoch;
   let r;
@@ -147,6 +413,8 @@ async function refresh() {
   if (version !== refreshVersion || epoch !== sessionEpoch) return false;
   state = ws;
   render();
+  ensureNotifTimers();
+  checkFollowUpAlerts(true);
   return true;
 }
 function navigate(next, replace = false) {
@@ -187,6 +455,9 @@ const options = (values, current) =>
 const empty = (title, detail) =>
   `<div class="empty"><strong>${title}</strong>${detail}</div>`;
 function login(message = "") {
+  stopNotifTimers();
+  notifOpen = false;
+  hideAlertBanner();
   sessionEpoch++;
   refreshVersion++;
   state = { leads: [], users: [], stages: [], audit: [], customFields: [] };
@@ -276,8 +547,9 @@ function render() {
     admin && state.storage
       ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
       : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
+  updateNotifUI();
 }
 function view() {
   switch (page) {
@@ -526,11 +798,20 @@ function bind() {
     app.querySelectorAll("[data-stage]").forEach((b) => (b.disabled = true));
   app.onclick = async (e) => {
     const el = e.target.closest("button");
+    if (!e.target.closest(".notif-wrap") && notifOpen) {
+      notifOpen = false;
+      renderNotifPanel();
+    }
     if (!el) return;
     try {
       if (el.dataset.page) navigate(el.dataset.page);
-      else if (el.dataset.lead) openLead(el.dataset.lead);
-      else if (el.dataset.leadPage) {
+      else if (el.dataset.lead) {
+        if (notifOpen) {
+          notifOpen = false;
+          renderNotifPanel();
+        }
+        openLead(el.dataset.lead);
+      } else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
         $("#lead-table").innerHTML = table(filtered(forcedService()));
       } else if (el.dataset.quickDone) {
@@ -576,6 +857,34 @@ function bind() {
           case "import-csv":
             openImportCsv();
             break;
+          case "notifications":
+            notifOpen = !notifOpen;
+            renderNotifPanel();
+            break;
+          case "enable-browser-notifs":
+            if (typeof Notification !== "undefined") {
+              await Notification.requestPermission();
+              renderNotifPanel();
+            }
+            break;
+          case "toggle-notif-sound":
+            try {
+              localStorage.setItem(
+                "orbit_notif_sound",
+                notifSoundEnabled() ? "off" : "on",
+              );
+            } catch {}
+            renderNotifPanel();
+            break;
+          case "mark-notifs-read": {
+            const ack = readNotifSet("orbit_notif_ack");
+            for (const item of notifItems().urgent) ack.add(item.key);
+            writeNotifSet("orbit_notif_ack", ack);
+            hideAlertBanner();
+            updateNotifUI();
+            toast("Notifications marked read");
+            break;
+          }
           case "my-2fa":
             openMy2FA();
             break;
