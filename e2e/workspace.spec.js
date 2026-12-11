@@ -441,5 +441,14 @@ test("follow-up notification bell, live alert banner, quick done and mark read",
   // Mark remaining upcoming notification as read
   await panel.getByRole("button", { name: "Mark all read" }).click();
   await expect(page.locator("#notif-badge")).toBeHidden();
+
+  // Admin can view live database storage meter on Overview and open storage breakdown modal
+  await page.locator('nav [data-page="Overview"]').click();
+  await expect(page.locator(".storage-panel")).toContainText("Database storage");
+  await page.getByRole("button", { name: "Database storage usage" }).click();
+  const storageDialog = page.getByRole("dialog");
+  await expect(storageDialog).toContainText("What is using storage");
+  await expect(storageDialog).toContainText("Leads");
+  await storageDialog.getByRole("button", { name: "Close dialog" }).click();
   expect(errors).toEqual([]);
 });

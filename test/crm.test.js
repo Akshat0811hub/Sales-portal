@@ -824,6 +824,8 @@ test("bulk CSV import, closedAt/tags/lostReason, self-service password change an
   const adminWs = (await request("/workspace", "GET", undefined, admin)).data;
   const salesWs = (await request("/workspace", "GET", undefined, sales)).data;
   assert.equal(adminWs.storage.backend, "file");
+  assert.equal(adminWs.storage.status, "ok");
+  assert.equal(typeof adminWs.storage.breakdown.leadsBytes, "number");
   assert.equal(salesWs.storage, undefined);
 
   const adminCreated = await request(

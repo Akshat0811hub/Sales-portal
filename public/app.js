@@ -48,8 +48,70 @@ const formatBytes = (bytes) => {
   const b = Number(bytes || 0);
   if (b < 1024) return b + " B";
   if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
-  return (b / 1048576).toFixed(2) + " MB";
+  if (b < 1073741824) return (b / 1048576).toFixed(2) + " MB";
+  return (b / 1073741824).toFixed(2) + " GB";
 };
+function storageMeta(s) {
+  if (!s) return null;
+  const used = Number(s.storedBytes ?? s.approxBytes ?? 0);
+  const limit = Number(s.limitBytes || 0);
+  const hasLimit = limit > 0;
+  const rawPct = hasLimit ? (used / limit) * 100 : 0;
+  const pct = hasLimit ? Math.min(100, Number(rawPct.toFixed(2))) : 0;
+  const pctLabel = !hasLimit
+    ? "Disk-backed"
+    : used > 0 && rawPct < 0.01
+      ? "< 0.01% full"
+      : `${pct}% full`;
+  const barValue = hasLimit ? (used > 0 ? Math.max(1, pct) : 0) : 0;
+  const status = s.status || "ok";
+  const statusLabel =
+    status === "full"
+      ? "Storage full"
+      : status === "critical"
+        ? "Almost full"
+        : status === "warning"
+          ? "Filling up"
+          : "Healthy";
+  const b = s.breakdown || {};
+  const avgLeadBytes =
+    b.leadsCount > 0 ? Math.round(b.leadsBytes / b.leadsCount) : 700;
+  const estRemainingLeads =
+    hasLimit && s.remainingBytes != null
+      ? Math.floor(s.remainingBytes / Math.max(avgLeadBytes, 200))
+      : null;
+  return {
+    used,
+    limit,
+    hasLimit,
+    pct,
+    pctLabel,
+    barValue,
+    status,
+    statusLabel,
+    b,
+    avgLeadBytes,
+    estRemainingLeads,
+  };
+}
+function openStorageModal() {
+  const s = state.storage;
+  const meta = storageMeta(s);
+  if (!s || !meta) return;
+  const rows = [
+    ["Leads", meta.b.leadsCount ?? state.leads.length, meta.b.leadsBytes ?? 0],
+    ["Activity logs", meta.b.auditCount ?? state.audit.length, meta.b.auditBytes ?? 0],
+    ["Team accounts", meta.b.usersCount ?? state.users.length, meta.b.usersBytes ?? 0],
+    [
+      "Custom fields",
+      meta.b.customFieldsCount ?? (state.customFields || []).length,
+      meta.b.customFieldsBytes ?? 0,
+    ],
+  ];
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">WORKSPACE CAPACITY</div><h2>Database storage</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="storage-summary"><div class="storage-top"><div><strong>${esc(formatBytes(meta.used))} used</strong>${meta.hasLimit ? ` <span class="sub">of ${esc(formatBytes(meta.limit))} (${esc(meta.pctLabel)})</span>` : ""}</div><span class="pill storage-pill storage-${esc(meta.status)}">${esc(meta.statusLabel)}</span></div>${meta.hasLimit ? `<progress class="storage-progress storage-${esc(meta.status)}" value="${meta.barValue}" max="100" aria-label="Database storage used"></progress>` : ""}<div class="storage-meta-row sub small"><span>Engine: <strong>${esc(String(s.backend || "").toUpperCase())}</strong> · ${esc(s.limitLabel || "")}</span>${meta.hasLimit ? `<span>Free left: <strong>${esc(formatBytes(s.remainingBytes))}</strong></span>` : ""}</div></div><div class="sectiongap"><h2>What is using storage</h2><div class="tablewrap"><table><thead><tr><th>Section</th><th>Records</th><th>Size used</th></tr></thead><tbody>${rows.map(([label, count, bytes]) => `<tr><td>${esc(label)}</td><td>${count}</td><td>${esc(formatBytes(bytes))}</td></tr>`).join("")}</tbody></table></div>${meta.estRemainingLeads !== null ? `<p class="sub small sectiongap">At current average size (~${meta.avgLeadBytes} B per lead), roughly <strong>${new Intl.NumberFormat("en-IN").format(meta.estRemainingLeads)}</strong> more leads can fit in remaining free space.</p>` : ""}</div></div>`,
+  );
+}
 const initials = (n) =>
   esc(
     String(n || "?")
@@ -543,10 +605,10 @@ function render() {
           ]
         : []),
     ];
-  const storagePill =
-    admin && state.storage
-      ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
-      : "";
+  const storageInfo = admin && state.storage ? storageMeta(state.storage) : null;
+  const storagePill = storageInfo
+    ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
+    : "";
   app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
@@ -637,6 +699,11 @@ function overview() {
         ["Follow-ups overdue", due.length, "Time for a fresh conversation"],
       ];
 
+  const storageInfo = admin && state.storage ? storageMeta(state.storage) : null;
+  const storageSection = storageInfo
+    ? `<section class="panel sectiongap storage-panel"><div class="panelhead"><div><h2>Database storage</h2><span class="sub small">${esc(state.storage.limitLabel)}</span></div><div class="actions"><span class="pill storage-pill storage-${esc(storageInfo.status)}">${esc(storageInfo.statusLabel)} · ${esc(storageInfo.pctLabel)}</span><button type="button" data-action="storage">View details →</button></div></div><div class="panelbody">${storageInfo.hasLimit ? `<progress class="storage-progress storage-${esc(storageInfo.status)}" value="${storageInfo.barValue}" max="100" aria-label="Database storage used"></progress>` : ""}<div class="storage-stats-grid"><span><strong>${esc(formatBytes(storageInfo.used))}</strong><br><span class="sub small">Used</span></span>${storageInfo.hasLimit ? `<span><strong>${esc(formatBytes(state.storage.remainingBytes))}</strong><br><span class="sub small">Free remaining</span></span><span><strong>${esc(formatBytes(storageInfo.limit))}</strong><br><span class="sub small">Total limit</span></span>` : ""}<span><strong>${storageInfo.b.leadsCount ?? leads.length}</strong><br><span class="sub small">Leads stored (${esc(formatBytes(storageInfo.b.leadsBytes ?? 0))})</span></span></div></div></section>`
+    : "";
+
   return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section><section class="stats">${statCards
     .map(
       ([label, n, foot]) =>
@@ -655,7 +722,7 @@ function overview() {
     })
     .join(
       "",
-    )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div>${teamPerf}<section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
+    )}</div></section><section class="panel"><div class="panelhead"><h2>On your radar</h2><button data-page="Follow-ups" class="text-button small">View all ↗</button></div><div class="panelbody">${pending().slice(0, 4).map(followRow).join("") || empty("A clear runway", "Schedule a follow-up from any lead.")}</div></section></div>${storageSection}${teamPerf}<section class="panel sectiongap"><div class="panelhead"><h2>Recent opportunities</h2><button data-page="Leads" class="text-button small">View all leads ↗</button></div>${table(
     leads
       .slice()
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -885,6 +952,9 @@ function bind() {
             toast("Notifications marked read");
             break;
           }
+          case "storage":
+            openStorageModal();
+            break;
           case "my-2fa":
             openMy2FA();
             break;
