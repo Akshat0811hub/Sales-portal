@@ -12,10 +12,7 @@ let state = { leads: [], users: [], stages: [], audit: [] },
   leadPage = 1,
   archived = false,
   pipelineQuery = "",
-  pipelineOwner = "",
-  historyQuery = "",
-  historyType = "all",
-  historyLimit = 40;
+  pipelineOwner = "";
 const PAGE_SIZE = 50;
 let sessionEpoch = 0,
   refreshVersion = 0;
@@ -142,18 +139,8 @@ async function refresh() {
     epoch = sessionEpoch;
   const ws = await api("/workspace");
   if (!ws || !ws.user) throw new Error("Could not load workspace");
-  let history = state.history || { calls: [], messages: [] },
-    historyError = "";
-  if (page === "History") {
-    try {
-      history = await api("/history");
-    } catch (err) {
-      if (err.status === 401) throw err;
-      historyError = err.message;
-    }
-  }
   if (version !== refreshVersion || epoch !== sessionEpoch) return false;
-  state = { ...ws, history, historyError };
+  state = ws;
   render();
   return true;
 }
@@ -168,10 +155,7 @@ function navigate(next, replace = false) {
 }
 window.addEventListener("popstate", () => {
   page = CRM_ROUTES.pageFor(location.pathname) || "Overview";
-  if (state.user) {
-    navigate(page, true);
-    if (page === "History") refresh().catch((err) => toast(err.message));
-  }
+  if (state.user) navigate(page, true);
 });
 function formError(form, message) {
   const error = form.querySelector(".error");
@@ -201,10 +185,8 @@ function login(message = "") {
   sessionEpoch++;
   refreshVersion++;
   state = { leads: [], users: [], stages: [], audit: [] };
-  query = stageFilter = serviceFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = historyQuery = "";
+  query = stageFilter = serviceFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
   sortBy = "updated";
-  historyType = "all";
-  historyLimit = 40;
   leadPage = 1;
   archived = false;
   modal.close();
@@ -249,7 +231,6 @@ function render() {
       ["BGV", "◇"],
       ["Pipeline", "▥"],
       ["Follow-ups", "◷"],
-      ["History", "↗"],
       ...(admin
         ? [
             ["Team", "♧"],
@@ -261,13 +242,11 @@ function render() {
     admin && state.storage
       ? `<span class="pill storage-pill" title="${esc(state.storage.limitLabel)}">${esc(state.storage.backend.toUpperCase())} · ${esc(formatBytes(state.storage.approxBytes))}</span>`
       : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", History: "Your imported call and message records, together.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div><div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
 }
 function view() {
   switch (page) {
-    case "History":
-      return historyView();
     case "Overview":
       return overview();
     case "Leads":
@@ -514,30 +493,11 @@ function bind() {
     const el = e.target.closest("button");
     if (!el) return;
     try {
-      if (el.dataset.page) {
-        navigate(el.dataset.page);
-        if (page === "History") await refresh();
-      } else if (el.dataset.lead) openLead(el.dataset.lead);
+      if (el.dataset.page) navigate(el.dataset.page);
+      else if (el.dataset.lead) openLead(el.dataset.lead);
       else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
         $("#lead-table").innerHTML = table(filtered(forcedService()));
-      } else if (el.dataset.historyMore) {
-        historyLimit += 40;
-        render();
-      } else if (el.dataset.historyLead) {
-        const [kind, rawId] = el.dataset.historyLead.split(":");
-        const h = state.history || { calls: [], messages: [] };
-        const rec =
-          kind === "call"
-            ? h.calls.find((c) => String(c.id) === rawId)
-            : h.messages.find((m) => String(m.id) === rawId);
-        if (rec)
-          openLead(undefined, {
-            name: rec.name || rec.phone || "Imported contact",
-            phone: rec.phone || "",
-            source: kind === "call" ? "Call History" : rec.channel || "Message History",
-            notes: rec.notes || rec.transcript || rec.text || "",
-          });
       } else if (el.dataset.quickDone) {
         const l = state.leads.find((x) => x.id === el.dataset.quickDone);
         if (!l) return;
@@ -655,22 +615,6 @@ function bind() {
   });
   $("#pipeline-owner")?.addEventListener("change", (e) => {
     pipelineOwner = e.target.value;
-    render();
-  });
-  $("#history-search")?.addEventListener("input", (e) => {
-    historyQuery = e.target.value;
-    historyLimit = 40;
-    const pos = e.target.selectionStart;
-    render();
-    const input = $("#history-search");
-    if (input) {
-      input.focus();
-      input.setSelectionRange(pos, pos);
-    }
-  });
-  $("#history-type")?.addEventListener("change", (e) => {
-    historyType = e.target.value;
-    historyLimit = 40;
     render();
   });
 
@@ -1228,95 +1172,3 @@ function exportCsv() {
 refresh().catch((err) => {
   if (err.status !== 401) login(err.message);
 });
-
-function historyView() {
-  if (state.historyError)
-    return `<section class="panel panelbody"><p class="error" role="alert">History could not be loaded: ${esc(state.historyError)}</p><button data-action="refresh">Retry history</button></section>`;
-  const h = state.history || { calls: [], messages: [] };
-  const q = historyQuery.trim().toLowerCase();
-  const match = (fields) =>
-    !q || fields.join(" ").toLowerCase().includes(q);
-  const calls = h.calls.filter((c) =>
-    match([c.name, c.phone, c.owner, c.status, c.notes, c.transcript]),
-  );
-  const messages = h.messages.filter((m) =>
-    match([m.name, m.owner, m.channel, m.sender, m.subject, m.text]),
-  );
-  const showCalls = historyType !== "messages";
-  const showMessages = historyType !== "calls";
-  const visibleCalls = calls.slice(0, historyLimit);
-  const visibleMessages = messages.slice(0, historyLimit);
-  const moreBtn =
-    (showCalls && calls.length > visibleCalls.length) ||
-    (showMessages && messages.length > visibleMessages.length)
-      ? `<div class="sectiongap"><button type="button" data-history-more="1">Show more history records</button></div>`
-      : "";
-  return (
-    `<div class="toolbar"><input class="search" id="history-search" type="search" placeholder="Search calls & messages by name, phone, rep or text…" aria-label="Search history" value="${esc(historyQuery)}"><select id="history-type" aria-label="Filter history type"><option value="all" ${historyType === "all" ? "selected" : ""}>Calls & messages</option><option value="calls" ${historyType === "calls" ? "selected" : ""}>Calls only (${calls.length})</option><option value="messages" ${historyType === "messages" ? "selected" : ""}>Messages only (${messages.length})</option></select></div>` +
-    `<div class="${showCalls && showMessages ? "grid" : ""}">` +
-    (showCalls
-      ? '<section class="panel"><div class="panelhead"><h2>Call history</h2><span class="pill">' +
-        calls.length +
-        ' records</span></div><div class="panelbody">' +
-        (visibleCalls
-          .map(
-            (c) =>
-              '<div class="timeline"><div class="history-rowhead"><div><strong>' +
-              esc(c.name || c.phone) +
-              '</strong> <span class="pill">' +
-              esc(c.status) +
-              "</span></div>" +
-              (can("createLeads")
-                ? `<button type="button" class="mini-btn" data-history-lead="call:${esc(c.id)}">＋ Lead</button>`
-                : "") +
-              "</div><div>" +
-              esc(c.direction) +
-              " · " +
-              esc(c.duration) +
-              " · " +
-              esc(c.owner) +
-              "</div><small>" +
-              esc(c.time) +
-              "</small><div>" +
-              esc(c.notes || c.transcript || "") +
-              "</div></div>",
-          )
-          .join("") ||
-          empty(
-            "No call records",
-            "Logged calls from your previous workspace appear here.",
-          )) +
-        "</div></section>"
-      : "") +
-    (showMessages
-      ? '<section class="panel"><div class="panelhead"><h2>Message history</h2><span class="pill">' +
-        messages.length +
-        ' records</span></div><div class="panelbody">' +
-        (visibleMessages
-          .map(
-            (m) =>
-              '<div class="timeline"><div class="history-rowhead"><div><strong>' +
-              esc(m.name) +
-              '</strong> <span class="pill">' +
-              esc(m.channel) +
-              "</span></div>" +
-              (can("createLeads")
-                ? `<button type="button" class="mini-btn" data-history-lead="msg:${esc(m.id)}">＋ Lead</button>`
-                : "") +
-              "</div><div>" +
-              esc(m.subject || "") +
-              "</div><div>" +
-              esc(m.text) +
-              "</div><small>" +
-              esc(m.sender || m.owner) +
-              " · " +
-              esc(m.time) +
-              "</small></div>",
-          )
-          .join("") || empty("No messages", "Imported messages appear here.")) +
-        "</div></section>"
-      : "") +
-    "</div>" +
-    moreBtn
-  );
-}

@@ -5,7 +5,7 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{public/**,data/sales/call_logs.json,data/sales/messages.json}"
+      "includeFiles": "public/**"
     }
   },
   "rewrites": [
@@ -17,7 +17,6 @@
     { "source": "/bgv", "destination": "/index.html" },
     { "source": "/pipeline", "destination": "/index.html" },
     { "source": "/follow-ups", "destination": "/index.html" },
-    { "source": "/history", "destination": "/index.html" },
     { "source": "/team", "destination": "/index.html" },
     { "source": "/activity", "destination": "/index.html" }
   ],

@@ -521,7 +521,6 @@ test("named pages, assets, HEAD, strict endpoint methods and Vercel routing", as
     "/bgv",
     "/pipeline",
     "/follow-ups",
-    "/history",
     "/team",
     "/activity",
   ]) {
@@ -692,29 +691,15 @@ test("finishing an old follow-up cannot erase a newly rescheduled one", async ()
   assert.equal(read().leads[0].followUpAt, "");
 });
 
-test("history stays in persistent storage and sales accounts receive only their own records", async () => {
-  const db = read();
-  db.legacyHistory = {
-    call_logs: [
-      { id: "one", recruiterName: "Sales", candidateName: "Visible" },
-      { id: "two", recruiterName: "Other", candidateName: "Hidden" },
-    ],
-    messages: [
-      { id: "three", salesPerson: "Sales", text: "Own message" },
-      { id: "four", salesPerson: "Other", text: "Private message" },
-    ],
-  };
-  save(db);
+test("sales accounts receive only their own workspace slice and removed /history returns 404", async () => {
   const cookie = (
     await request("/login", "POST", {
       email: "sales@test.com",
       password: "test-password-123",
     })
   ).cookie;
-  const history = (await request("/history", "GET", undefined, cookie)).data;
-  assert.equal(history.calls.length, 1);
-  assert.equal(history.calls[0].name, "Visible");
-  assert.equal(history.messages.length, 1);
+  assert.equal((await fetch(base + "/history")).status, 404);
+  assert.equal((await request("/history", "GET", undefined, cookie)).status, 404);
   const workspace = (await request("/workspace", "GET", undefined, cookie))
     .data;
   assert.equal(workspace.users.length, 1);

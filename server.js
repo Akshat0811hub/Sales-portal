@@ -251,7 +251,7 @@ const apiRoutes = [
   [/^\/api\/login$/, ["POST"]],
   [/^\/api\/logout$/, ["POST"]],
   [/^\/api\/account\/password$/, ["POST"]],
-  [/^\/api\/(me|history|workspace)$/, ["GET", "HEAD"]],
+  [/^\/api\/(me|workspace)$/, ["GET", "HEAD"]],
   [/^\/api\/users$/, ["POST"]],
   [/^\/api\/users\/[^/]+$/, ["PATCH"]],
   [/^\/api\/leads$/, ["POST"]],
@@ -483,48 +483,6 @@ const handler = async (req, res) => {
       );
     }
     if (route === "/api/me") return reply(200, { user: clean(user) });
-    if (route === "/api/history" && method === "GET") {
-      const legacy = (name) => {
-        if (Array.isArray(db.legacyHistory?.[name]))
-          return db.legacyHistory[name];
-        const file = path.join(config.legacyDir, name + ".json");
-        return fs.existsSync(file)
-          ? JSON.parse(fs.readFileSync(file, "utf8"))
-          : [];
-      };
-      const visible = (name) =>
-        user.role === "admin" ||
-        String(name).toLowerCase() ===
-          (user.legacyOwnerName ?? user.name).toLowerCase();
-      return reply(200, {
-        calls: legacy("call_logs")
-          .filter((c) => visible(c.recruiterName))
-          .map((c) => ({
-            id: c.id,
-            name: c.candidateName,
-            phone: c.candidatePhone,
-            owner: c.recruiterName,
-            direction: c.direction,
-            status: c.callStatus,
-            duration: c.durationFormatted,
-            transcript: c.callTranscript,
-            notes: c.notes,
-            time: c.callStartDisplay || c.loggedAt,
-          })),
-        messages: legacy("messages")
-          .filter((m) => visible(m.salesPerson))
-          .map((m) => ({
-            id: m.id,
-            name: m.clientName,
-            owner: m.salesPerson,
-            channel: m.channel,
-            sender: m.senderName,
-            subject: m.subject,
-            text: m.text,
-            time: m.timestamp,
-          })),
-      });
-    }
     if (route === "/api/workspace" && method === "GET")
       return reply(200, {
         user: clean(user),

@@ -92,7 +92,6 @@ test("all named pages survive reload and browser navigation", async ({
     BGV: "/bgv",
     Pipeline: "/pipeline",
     "Follow-ups": "/follow-ups",
-    History: "/history",
     Team: "/team",
     Activity: "/activity",
   };
@@ -187,22 +186,11 @@ test("expired session closes sensitive dialogs and clears account filters", asyn
   expect(errors).toEqual([]);
 });
 
-test("history errors and invalid successful responses are visible", async ({
+test("invalid successful responses are visible and history tab is removed", async ({
   page,
 }) => {
   await login(page);
-  await page.route("**/api/history", (route) =>
-    route.fulfill({
-      status: 503,
-      contentType: "application/json",
-      body: JSON.stringify({ error: "History unavailable" }),
-    }),
-  );
-  await page.locator('nav [data-page="History"]').click();
-  await expect(page.getByRole("alert")).toContainText("History unavailable");
-  await page.unroute("**/api/history");
-  await page.getByRole("button", { name: "Retry history" }).click();
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator('nav [data-page="History"]')).toHaveCount(0);
   await page.getByRole("button", { name: "New lead" }).click();
   await page.getByLabel("Contact person").fill("Must not appear saved");
   await page.route("**/api/leads", (route) =>

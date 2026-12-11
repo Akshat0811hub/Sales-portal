@@ -1022,13 +1022,6 @@ input[type="checkbox"] {
   font-size: 12px;
   border: 1px solid #ebd7a7;
 }
-.history-rowhead {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
 .storage-pill {
   background: #eef2e7;
   color: #355744;
