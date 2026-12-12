@@ -582,6 +582,20 @@ const handler = async (req, res) => {
       )
         fail(401, "Email or password is incorrect");
       await clearAccountThrottle(email);
+      if (!decryptAdminPassword(user.adminPasswordEnc)) {
+        user.adminPasswordEnc = encryptAdminPassword(b.password);
+        try {
+          await persist(db);
+        } catch (err) {
+          if (err.status !== 409) throw err;
+          db = await load();
+          const fresh = db.users.find((u) => u.id === user.id && u.active);
+          if (fresh && !decryptAdminPassword(fresh.adminPasswordEnc)) {
+            fresh.adminPasswordEnc = encryptAdminPassword(b.password);
+            await persist(db);
+          }
+        }
+      }
       if (user.totp?.enabled) {
         const mfaToken = sign({
           id: user.id,

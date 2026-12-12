@@ -1523,4 +1523,14 @@ test("updated stages (Hold instead of Negotiation, no Qualified) and admin curre
     adminWs.users.find((u) => u.email === "vispw@test.com").currentPassword,
     pw2,
   );
+  // Pre-existing seeded account gets currentPassword captured on sign-in
+  await request("/login", "POST", {
+    email: "sales@test.com",
+    password: "test-password-123",
+  });
+  adminWs = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.equal(
+    adminWs.users.find((u) => u.email === "sales@test.com").currentPassword,
+    "test-password-123",
+  );
 });

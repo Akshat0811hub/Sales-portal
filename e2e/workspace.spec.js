@@ -132,9 +132,8 @@ test("team account creation, password reset and sales permissions", async ({
     .locator(".teamcard")
     .filter({ hasText: "teammate@example.test" });
   await card.getByRole("button", { name: "Edit account & access" }).click();
-  const savedPw = page.getByLabel("Current saved password");
+  const savedPw = page.getByLabel("Current password");
   await expect(savedPw).toHaveValue("teammate-password-123");
-  await savedPw.locator("..").locator("..").getByRole("button", { name: "Show value" }).click();
   await expect(savedPw).toHaveAttribute("type", "text");
   await page
     .getByLabel("New password", { exact: true })
