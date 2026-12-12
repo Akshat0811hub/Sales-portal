@@ -153,14 +153,14 @@ function audit(db, user, action, leadId) {
     time: stamp(),
   });
 }
-async function body(req) {
+async function body(req, maxBytes = 262144) {
   // Vercel may provide a parsed body; native Node supplies a readable stream.
   if (req.body !== undefined) {
     const raw =
       typeof req.body === "string" || Buffer.isBuffer(req.body)
         ? req.body.toString()
         : JSON.stringify(req.body);
-    if (Buffer.byteLength(raw) > 262144) fail(413, "Request too large");
+    if (Buffer.byteLength(raw) > maxBytes) fail(413, "Request too large");
     try {
       return JSON.parse(raw);
     } catch {
@@ -172,7 +172,7 @@ async function body(req) {
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > 262144) fail(413, "Request too large");
+    if (size > maxBytes) fail(413, "Request too large");
     chunks.push(buffer);
   }
   try {
@@ -237,11 +237,48 @@ const defaultFieldDefs = [
   },
   { key: "notes", label: "Notes", required: false, hidden: false },
 ];
-function resolvedFieldConfig(db) {
-  const overrides =
-    db.fieldConfig && typeof db.fieldConfig === "object" ? db.fieldConfig : {};
-  return defaultFieldDefs.map((def) => {
-    const ov = overrides[def.key];
+const DEFAULT_BGV_CHECKS = [
+  "Address Verification",
+  "Court Record Check",
+  "Police Verification",
+  "Global Database",
+  "Gap Analysis",
+  "Credit History Check",
+  "UAN",
+  "Social Media Screening",
+  "Directorship Check",
+  "Drug Panel Tests",
+  "Other Documents",
+  "Aadhaar Card",
+  "PAN Card",
+  "Employment Verification 1",
+  "Employment Verification 2",
+  "Employment Verification 3",
+  "Employment Verification 4",
+  "Education Verification 1",
+  "Education Verification 2",
+  "Education Verification 3",
+  "Education Verification 4",
+  "Reference 1",
+  "Reference 2",
+];
+const defaultWonDefs = {
+  recruitment: [
+    { key: "dealPercent", label: "Final deal percentage (%)", required: false, hidden: false },
+    { key: "resume", label: "Resume attachment", required: false, hidden: false },
+    { key: "replacementPeriod", label: "Replacement period", required: false, hidden: false },
+    { key: "assignedManager", label: "Assigned manager", required: false, hidden: false },
+    { key: "workingStartDate", label: "Working start date", required: false, hidden: false },
+  ],
+  bgv: [
+    { key: "dealPercent", label: "Final deal percentage (%)", required: false, hidden: false },
+    { key: "checks", label: "BGV checks & pricing", required: false, hidden: false },
+  ],
+};
+function resolveConfigList(defs, overrides) {
+  const ovMap = overrides && typeof overrides === "object" ? overrides : {};
+  return defs.map((def) => {
+    const ov = ovMap[def.key];
     if (!ov || typeof ov !== "object") return { ...def };
     return {
       ...def,
@@ -250,6 +287,76 @@ function resolvedFieldConfig(db) {
       hidden: typeof ov.hidden === "boolean" ? ov.hidden : def.hidden,
     };
   });
+}
+function resolvedFieldConfig(db) {
+  return resolveConfigList(defaultFieldDefs, db.fieldConfig);
+}
+function resolvedWonConfig(db) {
+  const wc = db.wonConfig && typeof db.wonConfig === "object" ? db.wonConfig : {};
+  return {
+    recruitment: resolveConfigList(defaultWonDefs.recruitment, wc.recruitment),
+    bgv: resolveConfigList(defaultWonDefs.bgv, wc.bgv),
+    bgvChecks: DEFAULT_BGV_CHECKS,
+  };
+}
+function applyFieldConfigUpdates(targetMap, defs, payload) {
+  const updates = Array.isArray(payload.fields) ? payload.fields : [payload];
+  if (!updates.length || updates.length > defs.length)
+    fail(400, "Invalid field configuration");
+  for (const item of updates) {
+    if (!item || typeof item !== "object")
+      fail(400, "Invalid field configuration entry");
+    const key = text(item.key, 40);
+    const def = defs.find((d) => d.key === key);
+    if (!def) fail(404, "Unknown field: " + key);
+    const next = { ...(targetMap[key] || {}) };
+    if (item.label !== undefined) {
+      const lbl = text(item.label, 80);
+      if (!lbl) fail(400, "Field name cannot be empty");
+      next.label = lbl;
+    }
+    if (item.required !== undefined) {
+      if (typeof item.required !== "boolean")
+        fail(400, "required must be a boolean");
+      next.required = item.required;
+    }
+    if (item.hidden !== undefined) {
+      if (typeof item.hidden !== "boolean")
+        fail(400, "hidden must be a boolean");
+      next.hidden = item.hidden;
+      if (next.hidden) next.required = false;
+    }
+    targetMap[key] = next;
+  }
+}
+function validateCustomValues(defs, inputMap, existingMap) {
+  let out = { ...(existingMap || {}) };
+  if (inputMap !== undefined) {
+    if (!inputMap || typeof inputMap !== "object" || Array.isArray(inputMap))
+      fail(400, "Invalid custom fields");
+    const byId = new Map((Array.isArray(defs) ? defs : []).map((f) => [f.id, f]));
+    for (const [key, rawVal] of Object.entries(inputMap)) {
+      const def = byId.get(key);
+      if (!def) continue;
+      if (!["string", "number"].includes(typeof rawVal))
+        fail(400, def.label + " must be text");
+      const val = text(rawVal, def.type === "textarea" ? 2000 : 500);
+      if (val) {
+        if (def.type === "number" && !Number.isFinite(Number(val)))
+          fail(400, def.label + " must be a number");
+        if (def.type === "date" && !Number.isFinite(Date.parse(val)))
+          fail(400, def.label + " must be a valid date");
+        out[key] = val;
+      } else {
+        delete out[key];
+      }
+    }
+  }
+  for (const def of Array.isArray(defs) ? defs : []) {
+    if (!def.required || def.hidden) continue;
+    if (!String(out[def.id] ?? "").trim()) fail(400, def.label + " is required");
+  }
+  return out;
 }
 function leadForUser(lead, user) {
   if (user.role === "admin") return lead;
@@ -336,43 +443,11 @@ function leadFields(input, existing, db, user) {
       out.createdAt = new Date(rawCreated).toISOString();
     }
   }
-  if (input.customFields !== undefined) {
-    if (
-      !input.customFields ||
-      typeof input.customFields !== "object" ||
-      Array.isArray(input.customFields)
-    )
-      fail(400, "Invalid custom fields");
-    const defs = new Map(
-      (Array.isArray(db.customFields) ? db.customFields : []).map((f) => [
-        f.id,
-        f,
-      ]),
-    );
-    const nextCustom = { ...(existing.customFields || {}) };
-    for (const [key, rawVal] of Object.entries(input.customFields)) {
-      const def = defs.get(key);
-      if (!def) continue;
-      if (!["string", "number"].includes(typeof rawVal))
-        fail(400, def.label + " must be text");
-      const val = text(rawVal, def.type === "textarea" ? 2000 : 500);
-      if (val) {
-        if (def.type === "number" && !Number.isFinite(Number(val)))
-          fail(400, def.label + " must be a number");
-        if (def.type === "date" && !Number.isFinite(Date.parse(val)))
-          fail(400, def.label + " must be a valid date");
-        nextCustom[key] = val;
-      } else {
-        delete nextCustom[key];
-      }
-    }
-    out.customFields = nextCustom;
-  }
-  for (const def of Array.isArray(db.customFields) ? db.customFields : []) {
-    if (!def.required || def.hidden) continue;
-    const curVal = String(out.customFields?.[def.id] ?? "").trim();
-    if (!curVal) fail(400, def.label + " is required");
-  }
+  out.customFields = validateCustomValues(
+    db.customFields,
+    input.customFields,
+    existing.customFields,
+  );
   if (["Won", "Lost"].includes(out.stage)) {
     if (!out.closedAt) out.closedAt = stamp();
   } else {
@@ -424,9 +499,13 @@ const apiRoutes = [
   [/^\/api\/custom-fields$/, ["POST"]],
   [/^\/api\/custom-fields\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/field-config$/, ["PATCH"]],
+  [/^\/api\/won-config\/(recruitment|bgv)$/, ["PATCH"]],
+  [/^\/api\/won-custom-fields\/(recruitment|bgv)$/, ["POST"]],
+  [/^\/api\/won-custom-fields\/(recruitment|bgv)\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
+  [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
 ];
 const tokenKey = (token) =>
@@ -556,12 +635,15 @@ const handler = async (req, res) => {
       )
         fail(415, "Content-Type must be application/json");
     }
+    const maxBodyBytes = /^\/api\/leads\/[^/]+\/won$/.test(route)
+      ? 3145728
+      : 262144;
     const payload =
       ["POST", "PATCH", "PUT"].includes(method) ||
       (method === "DELETE" &&
         (req.body !== undefined ||
           Number(req.headers["content-length"] || 0) > 0))
-        ? await body(req)
+        ? await body(req, maxBodyBytes)
         : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
@@ -851,6 +933,15 @@ const handler = async (req, res) => {
         stages,
         fieldConfig: resolvedFieldConfig(db),
         customFields: Array.isArray(db.customFields) ? db.customFields : [],
+        wonConfig: resolvedWonConfig(db),
+        wonCustomFields: {
+          recruitment: Array.isArray(db.wonCustomFields?.recruitment)
+            ? db.wonCustomFields.recruitment
+            : [],
+          bgv: Array.isArray(db.wonCustomFields?.bgv)
+            ? db.wonCustomFields.bgv
+            : [],
+        },
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
           .map((u) => clean(u, user.role === "admin")),
@@ -864,39 +955,116 @@ const handler = async (req, res) => {
       const perms = permissionsFor(user);
       if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
         fail(403, "Your administrator has disabled lead editing");
-      const updates = Array.isArray(payload.fields) ? payload.fields : [payload];
-      if (!updates.length || updates.length > defaultFieldDefs.length)
-        fail(400, "Invalid field configuration");
       db.fieldConfig ||= {};
-      for (const item of updates) {
-        if (!item || typeof item !== "object")
-          fail(400, "Invalid field configuration entry");
-        const key = text(item.key, 40);
-        const def = defaultFieldDefs.find((d) => d.key === key);
-        if (!def) fail(404, "Unknown field: " + key);
-        const current = db.fieldConfig[key] || {};
-        const next = { ...current };
-        if (item.label !== undefined) {
-          const lbl = text(item.label, 80);
-          if (!lbl) fail(400, "Field name cannot be empty");
-          next.label = lbl;
-        }
-        if (item.required !== undefined) {
-          if (typeof item.required !== "boolean")
-            fail(400, "required must be a boolean");
-          next.required = item.required;
-        }
-        if (item.hidden !== undefined) {
-          if (typeof item.hidden !== "boolean")
-            fail(400, "hidden must be a boolean");
-          next.hidden = item.hidden;
-          if (next.hidden) next.required = false;
-        }
-        db.fieldConfig[key] = next;
-      }
+      applyFieldConfigUpdates(db.fieldConfig, defaultFieldDefs, payload);
       audit(db, user, "Updated lead form field settings");
       await persist(db);
       return reply(200, { fieldConfig: resolvedFieldConfig(db) });
+    }
+    if (
+      /^\/api\/won-config\/(recruitment|bgv)$/.test(route) &&
+      req.method === "PATCH"
+    ) {
+      const perms = permissionsFor(user);
+      if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const svc = route.split("/")[3];
+      db.wonConfig ||= {};
+      db.wonConfig[svc] ||= {};
+      applyFieldConfigUpdates(db.wonConfig[svc], defaultWonDefs[svc], payload);
+      audit(db, user, `Updated ${svc.toUpperCase()} Won form fields`);
+      await persist(db);
+      return reply(200, { wonConfig: resolvedWonConfig(db) });
+    }
+    if (
+      /^\/api\/won-custom-fields\/(recruitment|bgv)$/.test(route) &&
+      req.method === "POST"
+    ) {
+      const perms = permissionsFor(user);
+      if (!perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const svc = route.split("/")[3];
+      const label = text(payload.label, 60);
+      const type = payload.type || "text";
+      const required = Boolean(payload.required);
+      if (!label) fail(400, "Field name is required");
+      if (!["text", "number", "date", "textarea"].includes(type))
+        fail(400, "Invalid field type");
+      db.wonCustomFields ||= { recruitment: [], bgv: [] };
+      const list = (db.wonCustomFields[svc] ||= []);
+      if (list.some((f) => f.label.toLowerCase() === label.toLowerCase()))
+        fail(409, "A field with this name already exists");
+      if (list.length >= 30) fail(400, "Maximum 30 custom fields reached");
+      const fieldDef = {
+        id: crypto.randomUUID(),
+        label,
+        type,
+        required,
+        hidden: false,
+        createdBy: user.name,
+        createdAt: stamp(),
+      };
+      list.push(fieldDef);
+      audit(db, user, `Added ${svc.toUpperCase()} Won field ${label}`);
+      await persist(db);
+      return reply(201, {
+        field: fieldDef,
+        wonCustomFields: db.wonCustomFields,
+      });
+    }
+    if (
+      /^\/api\/won-custom-fields\/(recruitment|bgv)\/[^/]+$/.test(route) &&
+      ["PATCH", "DELETE"].includes(req.method)
+    ) {
+      const [, , , svc, cfId] = route.split("/");
+      db.wonCustomFields ||= { recruitment: [], bgv: [] };
+      const list = (db.wonCustomFields[svc] ||= []);
+      if (req.method === "DELETE") {
+        if (user.role !== "admin") fail(403, "Administrator access required");
+        const idx = list.findIndex((f) => f.id === cfId);
+        if (idx === -1) fail(404, "Custom field not found");
+        const [removed] = list.splice(idx, 1);
+        for (const l of db.leads) {
+          if (
+            l.wonDetails?.customFields &&
+            Object.hasOwn(l.wonDetails.customFields, cfId)
+          )
+            delete l.wonDetails.customFields[cfId];
+        }
+        audit(db, user, `Removed ${svc.toUpperCase()} Won field ${removed.label}`);
+        await persist(db);
+        return reply(200, { wonCustomFields: db.wonCustomFields });
+      }
+      const perms = permissionsFor(user);
+      if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
+        fail(403, "Your administrator has disabled lead editing");
+      const cf = list.find((f) => f.id === cfId);
+      if (!cf) fail(404, "Custom field not found");
+      if (payload.label !== undefined) {
+        const label = text(payload.label, 60);
+        if (!label) fail(400, "Field name is required");
+        if (
+          list.some(
+            (f) => f.id !== cfId && f.label.toLowerCase() === label.toLowerCase(),
+          )
+        )
+          fail(409, "A field with this name already exists");
+        cf.label = label;
+      }
+      if (payload.required !== undefined) {
+        if (typeof payload.required !== "boolean")
+          fail(400, "required must be a boolean");
+        cf.required = payload.required;
+      }
+      if (payload.hidden !== undefined) {
+        if (typeof payload.hidden !== "boolean")
+          fail(400, "hidden must be a boolean");
+        cf.hidden = payload.hidden;
+        if (cf.hidden) cf.required = false;
+      }
+      audit(db, user, `Updated ${svc.toUpperCase()} Won field ${cf.label}`);
+      await persist(db);
+      return reply(200, { field: cf, wonCustomFields: db.wonCustomFields });
     }
     if (route === "/api/custom-fields" && req.method === "POST") {
       const perms = permissionsFor(user);
@@ -1272,7 +1440,165 @@ const handler = async (req, res) => {
       if (!lead) fail(404, "Lead not found");
       if (user.role !== "admin" && lead.ownerId !== user.id)
         fail(403, "This lead belongs to another owner");
-      if (route.endsWith("/activities") && req.method === "POST") {
+      if (route.endsWith("/won") && req.method === "PATCH") {
+        requirePermission(user, "editLeads");
+        const b = payload;
+        if (b.updatedAt !== undefined && b.updatedAt !== lead.updatedAt)
+          fail(409, "This lead changed. Refresh and try again.");
+        const rawSvc = text(b.service || lead.service || "Recruitment", 40);
+        const svc =
+          /^bgv$/i.test(rawSvc)
+            ? "BGV"
+            : /^recruitment$/i.test(rawSvc)
+              ? "Recruitment"
+              : "";
+        if (!svc) fail(400, "Service must be Recruitment or BGV");
+        const svcKey = svc.toLowerCase();
+        const cfgList = resolvedWonConfig(db)[svcKey];
+        const cfgByKey = Object.fromEntries(cfgList.map((f) => [f.key, f]));
+        const prev =
+          lead.wonDetails && lead.wonDetails.service === svc
+            ? lead.wonDetails
+            : {};
+
+        const dealPercent =
+          b.dealPercent !== undefined
+            ? text(b.dealPercent, 40)
+            : text(prev.dealPercent || "", 40);
+        if (dealPercent) {
+          const numPct = Number(String(dealPercent).replace(/%$/, ""));
+          if (!Number.isFinite(numPct) || numPct < 0 || numPct > 100)
+            fail(
+              400,
+              `${cfgByKey.dealPercent?.label || "Deal percentage"} must be between 0 and 100`,
+            );
+        }
+        if (
+          cfgByKey.dealPercent?.required &&
+          !cfgByKey.dealPercent?.hidden &&
+          !dealPercent
+        )
+          fail(400, `${cfgByKey.dealPercent.label} is required`);
+
+        let nextWon = {
+          service: svc,
+          dealPercent,
+          customFields: validateCustomValues(
+            db.wonCustomFields?.[svcKey] || [],
+            b.customFields,
+            prev.customFields,
+          ),
+          updatedAt: stamp(),
+        };
+
+        if (svc === "Recruitment") {
+          const replacementPeriod =
+            b.replacementPeriod !== undefined
+              ? text(b.replacementPeriod, 80)
+              : text(prev.replacementPeriod || "", 80);
+          const assignedManager =
+            b.assignedManager !== undefined
+              ? text(b.assignedManager, 120)
+              : text(prev.assignedManager || "", 120);
+          const workingStartDate =
+            b.workingStartDate !== undefined
+              ? text(b.workingStartDate, 40)
+              : text(prev.workingStartDate || "", 40);
+          if (workingStartDate && !Number.isFinite(Date.parse(workingStartDate)))
+            fail(400, "Invalid working start date");
+
+          let resume = b.clearResume ? null : prev.resume || null;
+          if (b.resume !== undefined && b.resume !== null) {
+            if (typeof b.resume !== "object" || Array.isArray(b.resume))
+              fail(400, "Invalid resume attachment");
+            const rName = text(b.resume.name, 160);
+            const rDataUrl = String(b.resume.dataUrl || "");
+            const validDataUrl =
+              /^data:(application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|text\/plain|image\/png|image\/jpeg);base64,[A-Za-z0-9+/=]+$/.test(
+                rDataUrl,
+              );
+            if (!rName || !validDataUrl)
+              fail(
+                400,
+                "Resume must be a PDF, Word doc, text, PNG, or JPG file",
+              );
+            const approxBytes = Math.ceil((rDataUrl.length * 3) / 4);
+            if (approxBytes > 2200000)
+              fail(400, "Resume file must be 2 MB or smaller");
+            resume = {
+              name: rName,
+              mimeType: text(b.resume.mimeType, 120),
+              size: Number(b.resume.size || approxBytes),
+              dataUrl: rDataUrl,
+            };
+          }
+          for (const [k, v] of [
+            ["resume", resume],
+            ["replacementPeriod", replacementPeriod],
+            ["assignedManager", assignedManager],
+            ["workingStartDate", workingStartDate],
+          ]) {
+            if (cfgByKey[k]?.required && !cfgByKey[k]?.hidden && !v)
+              fail(400, `${cfgByKey[k].label} is required`);
+          }
+          nextWon = {
+            ...nextWon,
+            resume,
+            replacementPeriod,
+            assignedManager,
+            workingStartDate,
+          };
+        } else {
+          const checksIn = Array.isArray(b.checks)
+            ? b.checks
+            : Array.isArray(prev.checks)
+              ? prev.checks
+              : [];
+          const checks = [];
+          let checksTotal = 0;
+          for (const c of checksIn) {
+            if (!c || typeof c !== "object") continue;
+            const name = text(c.name, 80);
+            if (!name) continue;
+            const selected = Boolean(c.selected);
+            const rawPrice =
+              c.price === "" || c.price === null || c.price === undefined
+                ? 0
+                : Number(c.price);
+            if (!Number.isFinite(rawPrice) || rawPrice < 0 || rawPrice > 1e8)
+              fail(400, `Invalid price for ${name}`);
+            const price = Math.round(rawPrice * 100) / 100;
+            if (selected) checksTotal += price;
+            checks.push({ name, selected, price });
+          }
+          checksTotal = Math.round(checksTotal * 100) / 100;
+          if (
+            cfgByKey.checks?.required &&
+            !cfgByKey.checks?.hidden &&
+            !checks.some((c) => c.selected)
+          )
+            fail(400, "Select at least one BGV check");
+          nextWon = { ...nextWon, checks, checksTotal };
+        }
+
+        lead.service = svc;
+        lead.stage = "Won";
+        if (!lead.closedAt) lead.closedAt = stamp();
+        lead.wonDetails = nextWon;
+        const summaryNote =
+          svc === "BGV"
+            ? `Saved BGV Won handover (${nextWon.checks.filter((c) => c.selected).length} checks · ₹${nextWon.checksTotal}${dealPercent ? ` · ${dealPercent}%` : ""})`
+            : `Saved Recruitment Won handover (${dealPercent ? dealPercent + "%" : "Won"}${nextWon.assignedManager ? " · Mgr: " + nextWon.assignedManager : ""})`;
+        lead.activities.unshift({
+          id: crypto.randomUUID(),
+          type: "note",
+          text: summaryNote,
+          actor: user.name,
+          time: stamp(),
+        });
+        const labelName = lead.name || lead.company || lead.email || "lead";
+        audit(db, user, "Updated Won details for " + labelName, id);
+      } else if (route.endsWith("/activities") && req.method === "POST") {
         requirePermission(user, "logActivities");
         const b = payload;
         if (

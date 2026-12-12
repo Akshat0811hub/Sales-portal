@@ -555,5 +555,85 @@ test("optional contact person and full lead field customization (add, rename, ma
   await leadDialog.getByRole("button", { name: "Create lead" }).click();
   await expect(leadDialog).not.toBeVisible();
   await expect(page.locator("#lead-table")).toContainText("Customized Lead Ltd");
+
+  // Clean up test-specific mandatory custom field & Company required flag so later tests keep clean defaults
+  await page.getByRole("button", { name: /Fields/ }).click();
+  await dialog.locator('[data-std-row="company"]').getByLabel("Mandatory").uncheck();
+  await dialog.locator('[data-std-row="company"]').locator(".cf-name-input").fill("Company");
+  await dialog.locator('[data-std-row="source"]').getByRole("button", { name: "Restore" }).click();
+  await dialog.getByRole("button", { name: "Save field settings" }).click();
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole("button", { name: /Fields/ }).click();
+  await dialog.locator("#cf-mgr-list [data-cf-row]").last().getByRole("button", { name: "Delete" }).click();
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  expect(errors).toEqual([]);
+});
+
+test("won popup opens automatically on Won transition for Recruitment (with resume & custom fields) and BGV (with 23 checks & live total)", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/leads");
+
+  // 1) Recruitment lead moved to Won via Pipeline dropdown triggers Recruitment Won popup
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Contact person").fill("Recruit Won Candidate");
+  await page.getByRole("dialog").getByLabel("Service").selectOption("Recruitment");
+  await page.getByRole("button", { name: "Create lead" }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+
+  await page.locator('nav [data-page="Pipeline"]').click();
+  await page.getByLabel("Stage for Recruit Won Candidate").selectOption("Won");
+
+  const wonDialog = page.getByRole("dialog");
+  await expect(wonDialog).toContainText("DEAL WON HANDOVER · RECRUITMENT");
+  await wonDialog.getByLabel("Final deal percentage (%)").fill("8.33");
+  await wonDialog.getByLabel("Replacement period").fill("90 days");
+  await wonDialog.getByLabel("Assigned manager").fill("Test Admin");
+  await wonDialog.getByLabel("Working start date").fill("2026-12-20");
+  await wonDialog.locator("#won-resume-input").setInputFiles({
+    name: "resume.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n"),
+  });
+  await expect(wonDialog.locator("#won-resume-status")).toContainText("resume.pdf");
+
+  // Add custom field directly inside Won form and make it mandatory
+  await wonDialog.locator("#won-add-cf-toggle").click();
+  await wonDialog.getByLabel("New Won field name").fill("CTC Offered");
+  await wonDialog.locator("#won-add-cf-box").getByLabel("Mandatory").check();
+  await wonDialog.locator("#won-save-cf-btn").click();
+  await wonDialog.getByLabel("CTC Offered *").fill("12 LPA");
+  await wonDialog.getByRole("button", { name: "Save Won details" }).click();
+  await expect(wonDialog).not.toBeVisible();
+
+  // Reopen Recruitment lead and confirm Won summary & Resume button appear
+  await page.locator('nav [data-page="Leads"]').click();
+  await page.locator("#lead-table").getByRole("button", { name: "Recruit Won Candidate" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Deal %: 8.33%");
+  await expect(page.getByRole("dialog")).toContainText("resume.pdf");
+  await page.getByRole("dialog").getByRole("button", { name: "Close dialog" }).click();
+
+  // 2) BGV lead saved directly as Won pops BGV Won form with all 23 checks & live total sum
+  await page.getByRole("button", { name: "New lead" }).click();
+  await page.getByLabel("Contact person").fill("BGV Enterprise Client");
+  await page.getByRole("dialog").getByLabel("Service").selectOption("BGV");
+  await page.getByRole("dialog").getByLabel("Stage").selectOption("Won");
+  await page.getByRole("button", { name: "Create lead" }).click();
+
+  await expect(wonDialog).toContainText("DEAL WON HANDOVER · BGV");
+  await expect(wonDialog.locator("[data-bgv-row]")).toHaveCount(23);
+  await wonDialog.getByLabel("Final deal percentage (%)").fill("15");
+  await wonDialog.getByLabel("Price for Address Verification").fill("500");
+  await wonDialog.getByLabel("Price for Police Verification").fill("750");
+  await expect(wonDialog.locator("#bgv-selected-count")).toHaveText("2");
+  await expect(wonDialog.locator("#bgv-checks-total")).toContainText("1,250");
+  await wonDialog.getByRole("button", { name: "Save Won details" }).click();
+  await expect(wonDialog).not.toBeVisible();
+
+  await page.locator("#lead-table").getByRole("button", { name: "BGV Enterprise Client" }).click();
+  await expect(page.getByRole("dialog")).toContainText("2 checks");
+  await expect(page.getByRole("dialog")).toContainText("1,250");
   expect(errors).toEqual([]);
 });

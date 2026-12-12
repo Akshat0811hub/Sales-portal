@@ -1534,3 +1534,126 @@ test("updated stages (Hold instead of Negotiation, no Qualified) and admin curre
     "test-password-123",
   );
 });
+
+test("won handover popup data for Recruitment and BGV (23 checks total, resume, and custom won fields)", async () => {
+  const admin = await adminLogin();
+  const sales = (
+    await request("/login", "POST", {
+      email: "sales@test.com",
+      password: "test-password-123",
+    })
+  ).cookie;
+
+  const ws0 = (await request("/workspace", "GET", undefined, sales)).data;
+  assert.equal(ws0.wonConfig.bgvChecks.length, 23);
+  assert.ok(ws0.wonConfig.bgvChecks.includes("Address Verification"));
+  assert.ok(ws0.wonConfig.bgvChecks.includes("Reference 2"));
+
+  // Customize Recruitment Won fields: make dealPercent mandatory + add custom field
+  assert.equal(
+    (
+      await request(
+        "/won-config/recruitment",
+        "PATCH",
+        { fields: [{ key: "dealPercent", label: "Final Rate %", required: true }] },
+        sales,
+      )
+    ).status,
+    200,
+  );
+  const wonCfRes = await request(
+    "/won-custom-fields/recruitment",
+    "POST",
+    { label: "Notice Period Buyout", type: "text", required: true },
+    sales,
+  );
+  assert.equal(wonCfRes.status, 201);
+  const wonCfId = wonCfRes.data.field.id;
+
+  const recLead = (
+    await request(
+      "/leads",
+      "POST",
+      { name: "Rec Win Client", service: "Recruitment" },
+      sales,
+    )
+  ).data.lead;
+
+  // Missing mandatory Final Rate % rejected
+  assert.equal(
+    (
+      await request(
+        "/leads/" + recLead.id + "/won",
+        "PATCH",
+        {
+          service: "Recruitment",
+          dealPercent: "",
+          replacementPeriod: "90 days",
+          assignedManager: "Jinendra",
+          workingStartDate: "2026-12-20",
+        },
+        sales,
+      )
+    ).status,
+    400,
+  );
+
+  // Full Recruitment Won save with PDF resume dataUrl
+  const recWon = await request(
+    "/leads/" + recLead.id + "/won",
+    "PATCH",
+    {
+      service: "Recruitment",
+      updatedAt: recLead.updatedAt,
+      dealPercent: "8.33",
+      replacementPeriod: "90 days",
+      assignedManager: "Jinendra",
+      workingStartDate: "2026-12-20",
+      resume: {
+        name: "candidate-cv.pdf",
+        mimeType: "application/pdf",
+        size: 16,
+        dataUrl: "data:application/pdf;base64,JVBERi0xLjQK",
+      },
+      customFields: { [wonCfId]: "30 days waived" },
+    },
+    sales,
+  );
+  assert.equal(recWon.status, 200);
+  assert.equal(recWon.data.lead.stage, "Won");
+  assert.equal(recWon.data.lead.wonDetails.dealPercent, "8.33");
+  assert.equal(recWon.data.lead.wonDetails.resume.name, "candidate-cv.pdf");
+  assert.equal(recWon.data.lead.wonDetails.replacementPeriod, "90 days");
+  assert.equal(recWon.data.lead.wonDetails.assignedManager, "Jinendra");
+  assert.equal(recWon.data.lead.wonDetails.workingStartDate, "2026-12-20");
+  assert.equal(recWon.data.lead.wonDetails.customFields[wonCfId], "30 days waived");
+
+  // BGV Won save with selected checks and computed total
+  const bgvLead = (
+    await request(
+      "/leads",
+      "POST",
+      { name: "BGV Win Client", service: "BGV" },
+      sales,
+    )
+  ).data.lead;
+  const bgvWon = await request(
+    "/leads/" + bgvLead.id + "/won",
+    "PATCH",
+    {
+      service: "BGV",
+      updatedAt: bgvLead.updatedAt,
+      dealPercent: "12",
+      checks: [
+        { name: "Address Verification", selected: true, price: 450 },
+        { name: "Court Record Check", selected: true, price: 350.5 },
+        { name: "UAN", selected: false, price: 999 },
+      ],
+    },
+    sales,
+  );
+  assert.equal(bgvWon.status, 200);
+  assert.equal(bgvWon.data.lead.stage, "Won");
+  assert.equal(bgvWon.data.lead.wonDetails.dealPercent, "12");
+  assert.equal(bgvWon.data.lead.wonDetails.checksTotal, 800.5);
+});

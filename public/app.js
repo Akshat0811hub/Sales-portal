@@ -1,7 +1,16 @@
 const $ = (s) => document.querySelector(s),
   app = $("#app"),
   modal = $("#modal");
-let state = { leads: [], users: [], stages: [], audit: [], fieldConfig: [], customFields: [] },
+let state = {
+    leads: [],
+    users: [],
+    stages: [],
+    audit: [],
+    fieldConfig: [],
+    customFields: [],
+    wonConfig: null,
+    wonCustomFields: { recruitment: [], bgv: [] },
+  },
   page = CRM_ROUTES.pageFor(location.pathname) || "Overview",
   query = "",
   stageFilter = "",
@@ -49,6 +58,76 @@ const fieldCfg = (key) =>
     hidden: false,
   };
 const fieldLabel = (key) => fieldCfg(key).label;
+const DEFAULT_BGV_CHECKS = [
+  "Address Verification",
+  "Court Record Check",
+  "Police Verification",
+  "Global Database",
+  "Gap Analysis",
+  "Credit History Check",
+  "UAN",
+  "Social Media Screening",
+  "Directorship Check",
+  "Drug Panel Tests",
+  "Other Documents",
+  "Aadhaar Card",
+  "PAN Card",
+  "Employment Verification 1",
+  "Employment Verification 2",
+  "Employment Verification 3",
+  "Employment Verification 4",
+  "Education Verification 1",
+  "Education Verification 2",
+  "Education Verification 3",
+  "Education Verification 4",
+  "Reference 1",
+  "Reference 2",
+];
+const DEFAULT_WON_DEFS = {
+  recruitment: [
+    { key: "dealPercent", label: "Final deal percentage (%)", required: false, hidden: false },
+    { key: "resume", label: "Resume attachment", required: false, hidden: false },
+    { key: "replacementPeriod", label: "Replacement period", required: false, hidden: false },
+    { key: "assignedManager", label: "Assigned manager", required: false, hidden: false },
+    { key: "workingStartDate", label: "Working start date", required: false, hidden: false },
+  ],
+  bgv: [
+    { key: "dealPercent", label: "Final deal percentage (%)", required: false, hidden: false },
+    { key: "checks", label: "BGV checks & pricing", required: false, hidden: false },
+  ],
+};
+const wonCfg = (svc, key) => {
+  const k = svc === "BGV" ? "bgv" : "recruitment";
+  const list = state.wonConfig?.[k]?.length
+    ? state.wonConfig[k]
+    : DEFAULT_WON_DEFS[k];
+  return (
+    list.find((f) => f.key === key) || {
+      key,
+      label: key,
+      required: false,
+      hidden: false,
+    }
+  );
+};
+function downloadResumeFile(resume) {
+  if (!resume?.dataUrl) return;
+  try {
+    const [hdr, b64] = String(resume.dataUrl).split(",");
+    const mime = hdr.match(/data:([^;]+)/)?.[1] || "application/octet-stream";
+    const bin = atob(b64 || "");
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = resume.name || "resume";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    toast("Could not open attached resume");
+  }
+}
 const leadTitle = (l) =>
   String(l?.name || l?.company || l?.email || l?.phone || "Unnamed lead");
 
@@ -1198,7 +1277,8 @@ function bind() {
           updatedAt: l.updatedAt,
         });
         await refresh();
-        toast("Pipeline updated");
+        if (nextStage === "Won") openWonModal(l.id);
+        else toast("Pipeline updated");
       } catch (err) {
         toast(err.message);
       }
@@ -1208,14 +1288,16 @@ function bind() {
   app.onchange = async (e) => {
     if (e.target.dataset.stage) {
       const l = state.leads.find((l) => l.id === e.target.dataset.stage);
+      const nextStage = e.target.value;
       e.target.disabled = true;
       try {
         await api("/leads/" + l.id, "PATCH", {
-          stage: e.target.value,
+          stage: nextStage,
           updatedAt: l.updatedAt,
         });
         await refresh();
-        toast("Pipeline updated");
+        if (nextStage === "Won") openWonModal(l.id);
+        else toast("Pipeline updated");
       } catch (err) {
         e.target.value = l.stage;
         toast(err.message);
@@ -1266,25 +1348,49 @@ function customFieldHtml(cf, value = "", allowDelete = false) {
       : `<input id="${esc(inputId)}" name="cf_${esc(cf.id)}" type="${cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}" value="${esc(value)}" ${req ? "required" : ""}>`;
   return `<div class="field ${cf.type === "textarea" ? "wide" : ""}" data-cf-field="${esc(cf.id)}"><div class="cf-labelrow"><label for="${esc(inputId)}">${labelText}</label>${allowDelete ? `<button type="button" class="cf-remove" data-remove-cf="${esc(cf.id)}" aria-label="Remove ${esc(cf.label)}" title="Remove field from workspace">✕</button>` : ""}</div>${input}</div>`;
 }
-function openCustomizeFields(reopenLeadId = null) {
+function openCustomizeFields(reopenLeadId = null, scope = "lead") {
   if (!can("createLeads") && !can("editLeads"))
     return toast("Field customization disabled");
   const admin = isAdmin();
-  const stdFields = (
-    state.fieldConfig && state.fieldConfig.length
-      ? state.fieldConfig
-      : DEFAULT_FIELDS
-  ).filter((f) => admin || !f.adminOnly);
-  const customList = state.customFields || [];
+  const isWonScope = scope === "won_recruitment" || scope === "won_bgv";
+  const wonSvcKey = scope === "won_bgv" ? "bgv" : "recruitment";
+  const stdFields = isWonScope
+    ? state.wonConfig?.[wonSvcKey]?.length
+      ? state.wonConfig[wonSvcKey]
+      : DEFAULT_WON_DEFS[wonSvcKey]
+    : (state.fieldConfig && state.fieldConfig.length
+        ? state.fieldConfig
+        : DEFAULT_FIELDS
+      ).filter((f) => admin || !f.adminOnly);
+  const customList = isWonScope
+    ? state.wonCustomFields?.[wonSvcKey] || []
+    : state.customFields || [];
+  const cfgEndpoint = isWonScope ? "/won-config/" + wonSvcKey : "/field-config";
+  const cfEndpoint = isWonScope
+    ? "/won-custom-fields/" + wonSvcKey
+    : "/custom-fields";
+  const titleText =
+    scope === "won_bgv"
+      ? "Customize BGV Won fields"
+      : scope === "won_recruitment"
+        ? "Customize Recruitment Won fields"
+        : "Customize lead fields";
+  const backLabel = isWonScope ? "← Back to Won form" : "← Back to lead";
+  const returnToCaller = () => {
+    if (scope === "won_bgv") openWonModal(reopenLeadId, "BGV");
+    else if (scope === "won_recruitment")
+      openWonModal(reopenLeadId, "Recruitment");
+    else openLead(reopenLeadId === "new" ? undefined : reopenLeadId);
+  };
   show(
-    `<div class="modalhead"><div><div class="eyebrow">FORM BUILDER</div><h2>Customize lead fields</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Rename fields, set which ones are Mandatory or Optional, or remove/restore fields across the workspace.</p><form id="std-fields-form" class="sectiongap"><h2>Standard lead fields</h2><div class="cf-admin-list">${stdFields
+    `<div class="modalhead"><div><div class="eyebrow">FORM BUILDER</div><h2>${esc(titleText)}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Rename fields, set which ones are Mandatory or Optional, or remove/restore fields across the workspace.</p><form id="std-fields-form" class="sectiongap"><h2>Standard fields</h2><div class="cf-admin-list">${stdFields
       .map(
         (f) =>
           `<div class="cf-admin-row ${f.hidden ? "is-hidden" : ""}" data-std-row="${esc(f.key)}"><input class="cf-name-input" name="label_${esc(f.key)}" value="${esc(f.label)}" maxlength="80" required aria-label="Field name for ${esc(f.key)}"><label class="cf-chk"><input type="checkbox" name="req_${esc(f.key)}" ${f.required ? "checked" : ""} ${f.hidden ? "disabled" : ""}> Mandatory</label><input type="hidden" name="hid_${esc(f.key)}" value="${f.hidden ? "1" : "0"}"><button type="button" class="mini-btn ${f.hidden ? "" : "danger"}" data-toggle-std="${esc(f.key)}">${f.hidden ? "Restore" : "Delete"}</button></div>`,
       )
       .join(
         "",
-      )}</div><p class="error" id="std-fields-error" role="alert"></p><div class="modalfoot">${reopenLeadId !== null ? '<button type="button" id="back-to-lead-btn">← Back to lead</button>' : "<span></span>"}<button class="primary">Save field settings →</button></div></form><div class="sectiongap"><h2>Your custom fields</h2><form id="new-custom-field-form" class="cf-box"><input type="text" id="cf-mgr-label" maxlength="60" required placeholder="Add new field (e.g. Budget, City)" aria-label="New custom field name"><select id="cf-mgr-type" aria-label="New custom field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="cf-mgr-req"> Mandatory</label><button class="primary mini-btn">＋ Add</button></form><div class="cf-admin-list sectiongap" id="cf-mgr-list">${
+      )}</div><p class="error" id="std-fields-error" role="alert"></p><div class="modalfoot">${reopenLeadId !== null ? `<button type="button" id="back-to-lead-btn">${backLabel}</button>` : "<span></span>"}<button class="primary">Save field settings →</button></div></form><div class="sectiongap"><h2>Your custom fields</h2><form id="new-custom-field-form" class="cf-box"><input type="text" id="cf-mgr-label" maxlength="60" required placeholder="Add new field (e.g. Budget, City)" aria-label="New custom field name"><select id="cf-mgr-type" aria-label="New custom field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="cf-mgr-req"> Mandatory</label><button class="primary mini-btn">＋ Add</button></form><div class="cf-admin-list sectiongap" id="cf-mgr-list">${
       customList.length
         ? customList
             .map(
@@ -1313,9 +1419,12 @@ function openCustomizeFields(reopenLeadId = null) {
       btn.classList.toggle("danger", !willHide);
     };
   });
-  $("#back-to-lead-btn")?.addEventListener("click", () => {
-    openLead(reopenLeadId === "new" ? undefined : reopenLeadId);
-  });
+  const applyCfList = (res) => {
+    if (isWonScope)
+      state.wonCustomFields = res.wonCustomFields || state.wonCustomFields;
+    else state.customFields = res.customFields || [];
+  };
+  $("#back-to-lead-btn")?.addEventListener("click", returnToCaller);
   $("#std-fields-form").onsubmit = async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button.primary");
@@ -1329,13 +1438,14 @@ function openCustomizeFields(reopenLeadId = null) {
         required: form.get("req_" + f.key) === "on",
         hidden: form.get("hid_" + f.key) === "1",
       }));
-      const res = await api("/field-config", "PATCH", { fields });
-      state.fieldConfig = res.fieldConfig || [];
+      const res = await api(cfgEndpoint, "PATCH", { fields });
+      if (isWonScope) state.wonConfig = res.wonConfig || state.wonConfig;
+      else state.fieldConfig = res.fieldConfig || [];
       if (reopenLeadId !== null) {
         render();
-        openLead(reopenLeadId === "new" ? undefined : reopenLeadId);
+        returnToCaller();
       } else {
-        await afterSave("Lead field settings saved");
+        await afterSave("Field settings saved");
       }
     } catch (err) {
       if ($("#std-fields-error"))
@@ -1353,11 +1463,11 @@ function openCustomizeFields(reopenLeadId = null) {
       const label = $("#cf-mgr-label").value.trim();
       const type = $("#cf-mgr-type").value;
       const required = $("#cf-mgr-req").checked;
-      const res = await api("/custom-fields", "POST", { label, type, required });
-      state.customFields = res.customFields || [];
+      const res = await api(cfEndpoint, "POST", { label, type, required });
+      applyCfList(res);
       toast(`Added "${res.field.label}"`);
       if (state.user) render();
-      openCustomizeFields(reopenLeadId);
+      openCustomizeFields(reopenLeadId, scope);
     } catch (err) {
       toast(err.message);
       if (btn.isConnected) btn.disabled = false;
@@ -1374,14 +1484,14 @@ function openCustomizeFields(reopenLeadId = null) {
       const required = row.querySelector(".cf-req-input").checked;
       saveBtn.disabled = true;
       try {
-        const res = await api("/custom-fields/" + cfId, "PATCH", {
+        const res = await api(`${cfEndpoint}/${cfId}`, "PATCH", {
           label,
           required,
         });
-        state.customFields = res.customFields || [];
+        applyCfList(res);
         toast(`Saved "${label}"`);
         if (state.user) render();
-        openCustomizeFields(reopenLeadId);
+        openCustomizeFields(reopenLeadId, scope);
       } catch (err) {
         toast(err.message);
         if (saveBtn.isConnected) saveBtn.disabled = false;
@@ -1390,11 +1500,11 @@ function openCustomizeFields(reopenLeadId = null) {
       const cfId = delBtn.dataset.delCf;
       delBtn.disabled = true;
       try {
-        const res = await api("/custom-fields/" + cfId, "DELETE");
-        state.customFields = res.customFields || [];
+        const res = await api(`${cfEndpoint}/${cfId}`, "DELETE");
+        applyCfList(res);
         toast("Custom field deleted");
         if (state.user) render();
-        openCustomizeFields(reopenLeadId);
+        openCustomizeFields(reopenLeadId, scope);
       } catch (err) {
         toast(err.message);
         if (delBtn.isConnected) delBtn.disabled = false;
@@ -1405,17 +1515,258 @@ function openCustomizeFields(reopenLeadId = null) {
       const isHidden = row.classList.contains("is-hidden");
       hideBtn.disabled = true;
       try {
-        const res = await api("/custom-fields/" + cfId, "PATCH", {
+        const res = await api(`${cfEndpoint}/${cfId}`, "PATCH", {
           hidden: !isHidden,
         });
-        state.customFields = res.customFields || [];
+        applyCfList(res);
         toast(isHidden ? "Custom field restored" : "Custom field removed");
         if (state.user) render();
-        openCustomizeFields(reopenLeadId);
+        openCustomizeFields(reopenLeadId, scope);
       } catch (err) {
         toast(err.message);
         if (hideBtn.isConnected) hideBtn.disabled = false;
       }
+    }
+  };
+}
+function openWonModal(id, forcedSvc = "") {
+  const l = state.leads.find((x) => x.id === id);
+  if (!l) return toast("Lead not found");
+  const svc =
+    forcedSvc === "BGV" || forcedSvc === "Recruitment"
+      ? forcedSvc
+      : l.service === "BGV" || l.wonDetails?.service === "BGV"
+        ? "BGV"
+        : "Recruitment";
+  const svcKey = svc.toLowerCase();
+  const prev =
+    l.wonDetails && l.wonDetails.service === svc ? l.wonDetails : {};
+  const admin = isAdmin();
+  const cfList = (state.wonCustomFields?.[svcKey] || []).filter((cf) => !cf.hidden);
+  const cfHtml = cfList
+    .map((cf) => customFieldHtml(cf, prev.customFields?.[cf.id] || "", admin))
+    .join("");
+  const wonField = (key, value = "", type = "text", wide = false, extra = "") => {
+    const cfg = wonCfg(svc, key);
+    if (cfg.hidden) return "";
+    return field(
+      esc(cfg.label) + (cfg.required ? " *" : ""),
+      key,
+      value,
+      type,
+      wide,
+      extra,
+      cfg.required,
+    );
+  };
+
+  let pendingResume = undefined;
+  let clearResume = false;
+  const currentResume = prev.resume || null;
+
+  let bodyHtml = "";
+  if (svc === "Recruitment") {
+    const resumeCfg = wonCfg("Recruitment", "resume");
+    const resumeHtml = resumeCfg.hidden
+      ? ""
+      : `<div class="field wide"><span class="field-lbl">${esc(resumeCfg.label)}${resumeCfg.required ? " *" : ""}</span><div class="won-resume-box"><input type="file" id="won-resume-input" accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg" aria-label="${esc(resumeCfg.label)}"><div id="won-resume-status" class="won-resume-status sub small">${currentResume ? `Attached: <strong>${esc(currentResume.name)}</strong> (${esc(formatBytes(currentResume.size))}) <button type="button" class="mini-btn" id="won-resume-dl">↓ Download</button> <button type="button" class="mini-btn danger" id="won-resume-clear">Remove</button>` : "Optional PDF, Word doc, text, or image (max 2 MB)"}</div></div></div>`;
+    const mgrList = state.users
+      .filter((u) => u.active)
+      .map((u) => `<option value="${esc(u.name)}">`)
+      .join("");
+    bodyHtml = `<div class="formgrid">${wonField("dealPercent", prev.dealPercent || "", "text", false, 'placeholder="e.g. 8.33"')}${wonField("replacementPeriod", prev.replacementPeriod || "", "text", false, 'placeholder="e.g. 90 days"')}${wonField("assignedManager", prev.assignedManager || "", "text", false, 'list="won-manager-list" placeholder="Select or type manager name"')}${wonField("workingStartDate", prev.workingStartDate || "", "date")}${resumeHtml}<div id="won-custom-fields-wrap">${cfHtml}</div></div><datalist id="won-manager-list">${mgrList}</datalist>`;
+  } else {
+    const checksCfg = wonCfg("BGV", "checks");
+    const prevByName = new Map(
+      (prev.checks || []).map((c) => [c.name, c]),
+    );
+    const masterNames = state.wonConfig?.bgvChecks || DEFAULT_BGV_CHECKS;
+    const checksHtml = checksCfg.hidden
+      ? ""
+      : `<div class="sectiongap"><div class="won-checks-head"><h2>${esc(checksCfg.label)}${checksCfg.required ? " *" : ""}</h2><span class="sub small">Tick each finalized check and enter its price</span></div><div class="bgv-checks-grid" id="won-checks-list">${masterNames
+          .map((name) => {
+            const old = prevByName.get(name);
+            const checked = Boolean(old?.selected);
+            const price = old?.price ? String(old.price) : "";
+            return `<div class="bgv-check-row" data-bgv-row><label class="bgv-check-label"><input type="checkbox" class="bgv-check-box" data-check-name="${esc(name)}" ${checked ? "checked" : ""}><span>${esc(name)}</span></label><input type="number" class="bgv-check-price" min="0" step="0.01" placeholder="Price ₹" value="${esc(price)}" aria-label="Price for ${esc(name)}"></div>`;
+          })
+          .join("")}</div><div class="bgv-total-bar" id="bgv-total-bar"><span>Selected checks: <strong id="bgv-selected-count">0</strong></span><strong>Total Checks Price: <span id="bgv-checks-total">₹0</span></strong></div></div>`;
+    bodyHtml = `<div class="formgrid">${wonField("dealPercent", prev.dealPercent || "", "text", false, 'placeholder="e.g. 10"')}<div id="won-custom-fields-wrap">${cfHtml}</div></div>${checksHtml}`;
+  }
+
+  const cfBuilder = `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="won-add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="won-customize-btn">⚙ Customize Won fields</button></div><div id="won-add-cf-box" class="cf-box" hidden><input type="text" id="won-new-cf-label" maxlength="60" placeholder="Field name" aria-label="New Won field name"><select id="won-new-cf-type" aria-label="New Won field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="won-new-cf-req"> Mandatory</label><button type="button" class="primary mini-btn" id="won-save-cf-btn">Add field</button><button type="button" class="mini-btn" id="won-cancel-cf-btn">Cancel</button></div></div>`;
+
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">DEAL WON HANDOVER · ${esc(svc.toUpperCase())}</div><h1>${esc(leadTitle(l))}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><form id="won-form"><div class="won-svc-bar"><label class="field">Deal service<select id="won-service-select">${options(["Recruitment", "BGV"], svc)}</select></label><span class="sub small">Lead marked Won — fill closing & handover details below.</span></div>${bodyHtml}${cfBuilder}<p class="error" id="form-error" role="alert"></p><div class="modalfoot"><button type="button" data-close>Skip for now</button><button class="primary">Save Won details →</button></div></form></div>`,
+  );
+
+  $("#won-service-select")?.addEventListener("change", (e) => {
+    openWonModal(id, e.target.value);
+  });
+  $("#won-customize-btn")?.addEventListener("click", () => {
+    openCustomizeFields(id, svc === "BGV" ? "won_bgv" : "won_recruitment");
+  });
+  $("#won-add-cf-toggle")?.addEventListener("click", () => {
+    const box = $("#won-add-cf-box");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) $("#won-new-cf-label")?.focus();
+  });
+  $("#won-cancel-cf-btn")?.addEventListener("click", () => {
+    if ($("#won-add-cf-box")) $("#won-add-cf-box").hidden = true;
+    if ($("#won-new-cf-label")) $("#won-new-cf-label").value = "";
+  });
+  $("#won-save-cf-btn")?.addEventListener("click", async (e) => {
+    const label = ($("#won-new-cf-label")?.value || "").trim();
+    if (!label) {
+      formError($("#won-form"), "Enter a field name");
+      return;
+    }
+    e.target.disabled = true;
+    try {
+      const res = await api("/won-custom-fields/" + svcKey, "POST", {
+        label,
+        type: $("#won-new-cf-type")?.value || "text",
+        required: Boolean($("#won-new-cf-req")?.checked),
+      });
+      state.wonCustomFields = res.wonCustomFields || state.wonCustomFields;
+      $("#won-custom-fields-wrap")?.insertAdjacentHTML(
+        "beforeend",
+        customFieldHtml(res.field, "", admin),
+      );
+      if ($("#won-new-cf-label")) $("#won-new-cf-label").value = "";
+      if ($("#won-new-cf-req")) $("#won-new-cf-req").checked = false;
+      if ($("#won-add-cf-box")) $("#won-add-cf-box").hidden = true;
+      toast(`Added "${res.field.label}" to ${svc} Won form`);
+    } catch (err) {
+      formError($("#won-form"), err.message);
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+
+  $("#won-resume-dl")?.addEventListener("click", () => {
+    downloadResumeFile(currentResume);
+  });
+  $("#won-resume-clear")?.addEventListener("click", () => {
+    clearResume = true;
+    pendingResume = null;
+    if ($("#won-resume-input")) $("#won-resume-input").value = "";
+    if ($("#won-resume-status"))
+      $("#won-resume-status").textContent = "Resume will be removed on save.";
+  });
+  $("#won-resume-input")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2097152) {
+      formError($("#won-form"), "Resume file must be 2 MB or smaller");
+      e.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingResume = {
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        size: file.size,
+        dataUrl: String(reader.result || ""),
+      };
+      clearResume = false;
+      if ($("#won-resume-status"))
+        $("#won-resume-status").innerHTML =
+          `Ready to upload: <strong>${esc(file.name)}</strong> (${esc(formatBytes(file.size))})`;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  const syncBgvTotal = () => {
+    const rows = modal.querySelectorAll("[data-bgv-row]");
+    let total = 0,
+      count = 0;
+    rows.forEach((row) => {
+      const box = row.querySelector(".bgv-check-box");
+      const priceInput = row.querySelector(".bgv-check-price");
+      if (!box || !priceInput) return;
+      if (box.checked) {
+        count++;
+        const n = Number(priceInput.value || 0);
+        if (Number.isFinite(n) && n > 0) total += n;
+      }
+    });
+    if ($("#bgv-selected-count"))
+      $("#bgv-selected-count").textContent = String(count);
+    if ($("#bgv-checks-total"))
+      $("#bgv-checks-total").textContent = money(total);
+  };
+  if (svc === "BGV") {
+    syncBgvTotal();
+    $("#won-checks-list")?.addEventListener("input", (e) => {
+      const row = e.target.closest("[data-bgv-row]");
+      if (!row) return;
+      if (e.target.classList.contains("bgv-check-price")) {
+        const val = Number(e.target.value || 0);
+        const box = row.querySelector(".bgv-check-box");
+        if (box && val > 0) box.checked = true;
+      }
+      syncBgvTotal();
+    });
+    $("#won-checks-list")?.addEventListener("change", syncBgvTotal);
+  }
+
+  $("#won-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const button = e.target.querySelector("button.primary");
+    button.disabled = true;
+    try {
+      const form = new FormData(e.target);
+      const customFields = {};
+      for (const [k, v] of form.entries()) {
+        if (k.startsWith("cf_")) customFields[k.slice(3)] = String(v ?? "");
+      }
+      const payload = {
+        service: svc,
+        updatedAt: l.updatedAt,
+        dealPercent: String(form.get("dealPercent") ?? "").trim(),
+        customFields,
+      };
+      if (svc === "Recruitment") {
+        payload.replacementPeriod = String(
+          form.get("replacementPeriod") ?? "",
+        ).trim();
+        payload.assignedManager = String(
+          form.get("assignedManager") ?? "",
+        ).trim();
+        payload.workingStartDate = String(
+          form.get("workingStartDate") ?? "",
+        ).trim();
+        if (pendingResume) payload.resume = pendingResume;
+        else if (clearResume) payload.clearResume = true;
+        else if (
+          wonCfg("Recruitment", "resume").required &&
+          !wonCfg("Recruitment", "resume").hidden &&
+          !currentResume
+        ) {
+          throw new Error(`${wonCfg("Recruitment", "resume").label} is required`);
+        }
+      } else {
+        payload.checks = [...modal.querySelectorAll("[data-bgv-row]")].map(
+          (row) => {
+            const box = row.querySelector(".bgv-check-box");
+            const priceInput = row.querySelector(".bgv-check-price");
+            return {
+              name: box.dataset.checkName,
+              selected: box.checked,
+              price: Number(priceInput.value || 0),
+            };
+          },
+        );
+      }
+      await api("/leads/" + id + "/won", "PATCH", payload);
+      await afterSave("Won deal details saved");
+    } catch (err) {
+      formError(e.target, err.message);
+    } finally {
+      if (button.isConnected) button.disabled = false;
     }
   };
 }
@@ -1455,6 +1806,24 @@ function openLead(id, prefill = null) {
   const metaStrip = id
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}</div>`
     : "";
+  const wonDetailsSummary =
+    id && l.stage === "Won"
+      ? (() => {
+          const w = l.wonDetails;
+          const parts = [];
+          if (w?.dealPercent) parts.push(`Deal %: ${w.dealPercent}%`);
+          if (w?.service === "BGV" || (!w && l.service === "BGV")) {
+            const sel = (w?.checks || []).filter((c) => c.selected);
+            if (sel.length || w?.checksTotal)
+              parts.push(`${sel.length} checks · ${money(w?.checksTotal || 0)}`);
+          } else {
+            if (w?.replacementPeriod) parts.push(`Replacement: ${w.replacementPeriod}`);
+            if (w?.assignedManager) parts.push(`Manager: ${w.assignedManager}`);
+            if (w?.workingStartDate) parts.push(`Start: ${w.workingStartDate}`);
+          }
+          return `<div class="won-summary-bar"><div><strong>Won Handover Details</strong><div class="sub small">${parts.length ? esc(parts.join(" · ")) : "No closing details added yet."}</div></div><div class="actions">${w?.resume ? `<button type="button" class="mini-btn" id="lead-won-dl">↓ ${esc(w.resume.name)}</button>` : ""}<button type="button" class="mini-btn" id="open-won-btn">${w ? "✎ Edit Won details" : "＋ Fill Won details"}</button></div></div>`;
+        })()
+      : "";
   const cfHtml = (state.customFields || [])
     .filter((cf) => !cf.hidden)
     .map((cf) => customFieldHtml(cf, l.customFields?.[cf.id] || "", admin))
@@ -1485,7 +1854,7 @@ function openLead(id, prefill = null) {
     ? `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="customize-fields-btn">⚙ Customize fields</button></div><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="new-cf-required"> Mandatory</label><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderInput("source", l.source, "text", false, 'list="source-list"')}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${wonDetailsSummary}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderInput("source", l.source, "text", false, 'list="source-list"')}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
       admin
         ? renderSelect(
             "ownerId",
@@ -1508,6 +1877,12 @@ function openLead(id, prefill = null) {
     },
     { once: true },
   );
+  $("#open-won-btn")?.addEventListener("click", () => {
+    openWonModal(id, l.wonDetails?.service || l.service || "");
+  });
+  $("#lead-won-dl")?.addEventListener("click", () => {
+    downloadResumeFile(l.wonDetails?.resume);
+  });
   $("#customize-fields-btn")?.addEventListener("click", () => {
     openCustomizeFields(id || "new");
   });
@@ -1652,7 +2027,19 @@ function openLead(id, prefill = null) {
         ? new Date(b.expectedCloseAt + "T00:00:00").toISOString()
         : "";
       if (id) b.updatedAt = l.updatedAt;
-      await api(id ? "/leads/" + id : "/leads", id ? "PATCH" : "POST", b);
+      const saved = await api(
+        id ? "/leads/" + id : "/leads",
+        id ? "PATCH" : "POST",
+        b,
+      );
+      const becameWon =
+        b.stage === "Won" && (!id || l.stage !== "Won" || !l.wonDetails);
+      if (becameWon && saved?.lead?.id) {
+        modal.close();
+        await refresh();
+        openWonModal(saved.lead.id, saved.lead.service || "");
+        return;
+      }
       await afterSave(id ? "Lead updated" : "New lead created");
     } catch (err) {
       formError(e.target, err.message);
