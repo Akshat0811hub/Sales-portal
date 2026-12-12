@@ -401,7 +401,7 @@ test("Authentication, ownership, lifecycle, follow-ups, audit, persistence and r
   result = await request(
     "/leads/" + lead.id,
     "PATCH",
-    { updatedAt: lead.updatedAt, stage: "Qualified" },
+    { updatedAt: lead.updatedAt, stage: "Contacted" },
     sales,
   );
   assert.equal(result.status, 200);
@@ -897,7 +897,7 @@ test("bulk CSV import, closedAt/tags/lostReason, self-service password change an
     "PATCH",
     {
       updatedAt: wonLead.updatedAt,
-      stage: "Negotiation",
+      stage: "Hold",
       lostReason: "",
     },
     sales,
@@ -1442,5 +1442,85 @@ test("contact person optional by default and form field customization (rename, m
   assert.equal(
     (await request("/custom-fields/" + cfId, "DELETE", undefined, admin)).status,
     200,
+  );
+});
+
+test("updated stages (Hold instead of Negotiation, no Qualified) and admin current password visibility", async () => {
+  const admin = await adminLogin();
+
+  // Qualified and Negotiation are rejected; Hold is accepted
+  assert.equal(
+    (await request("/leads", "POST", { name: "Q Test", stage: "Qualified" }, admin))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await request("/leads", "POST", { name: "N Test", stage: "Negotiation" }, admin))
+      .status,
+    400,
+  );
+  const holdLead = await request(
+    "/leads",
+    "POST",
+    { name: "Hold Stage Lead", stage: "Hold" },
+    admin,
+  );
+  assert.equal(holdLead.status, 201);
+  assert.equal(holdLead.data.lead.stage, "Hold");
+
+  // Created user password is visible to admin cleanly, never to sales
+  const pw1 = "InitialPass#1234";
+  const pw2 = "SelfChanged#5678";
+  assert.equal(
+    (
+      await request(
+        "/users",
+        "POST",
+        {
+          name: "Visible Pw User",
+          email: "vispw@test.com",
+          role: "sales",
+          active: true,
+          password: pw1,
+        },
+        admin,
+      )
+    ).status,
+    201,
+  );
+
+  let adminWs = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.deepEqual(adminWs.stages, [
+    "New",
+    "Contacted",
+    "Proposal",
+    "Hold",
+    "Won",
+    "Lost",
+  ]);
+  const createdUser = adminWs.users.find((u) => u.email === "vispw@test.com");
+  assert.equal(createdUser.currentPassword, pw1);
+
+  const userCookie = (
+    await request("/login", "POST", {
+      email: "vispw@test.com",
+      password: pw1,
+    })
+  ).cookie;
+  const salesWs = (await request("/workspace", "GET", undefined, userCookie)).data;
+  assert.equal(salesWs.users[0].currentPassword, undefined);
+
+  // Self-service password change updates admin-visible currentPassword too
+  const pwChange = await request(
+    "/account/password",
+    "POST",
+    { currentPassword: pw1, newPassword: pw2 },
+    userCookie,
+  );
+  assert.equal(pwChange.status, 200);
+  adminWs = (await request("/workspace", "GET", undefined, admin)).data;
+  assert.equal(
+    adminWs.users.find((u) => u.email === "vispw@test.com").currentPassword,
+    pw2,
   );
 });

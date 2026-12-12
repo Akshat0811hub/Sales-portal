@@ -32,11 +32,11 @@ test("lead creation, pipeline, follow-up, archive, CSV and logout work together"
   await page.locator('nav [data-page="Pipeline"]').click();
   await page
     .getByLabel("Stage for Browser Flow Lead")
-    .selectOption("Qualified");
+    .selectOption("Hold");
   await expect(
     page
       .locator(".column")
-      .filter({ has: page.locator(".columnhead", { hasText: "Qualified" }) }),
+      .filter({ has: page.locator(".columnhead", { hasText: "Hold" }) }),
   ).toContainText("Browser Flow Lead");
   await page.locator('nav [data-page="Follow-ups"]').click();
   await page
@@ -132,6 +132,10 @@ test("team account creation, password reset and sales permissions", async ({
     .locator(".teamcard")
     .filter({ hasText: "teammate@example.test" });
   await card.getByRole("button", { name: "Edit account & access" }).click();
+  const savedPw = page.getByLabel("Current saved password");
+  await expect(savedPw).toHaveValue("teammate-password-123");
+  await savedPw.locator("..").locator("..").getByRole("button", { name: "Show value" }).click();
+  await expect(savedPw).toHaveAttribute("type", "text");
   await page
     .getByLabel("New password", { exact: true })
     .fill("replacement-password-123");

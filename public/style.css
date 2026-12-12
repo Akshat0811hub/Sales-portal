@@ -468,6 +468,10 @@ h3 {
   background: #faf0d9;
   color: #927237;
 }
+.pill.Hold {
+  background: #eef0f6;
+  color: #475569;
+}
 .toolbar {
   display: flex;
   gap: 10px;

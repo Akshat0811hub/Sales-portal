@@ -22,9 +22,8 @@ const SECRET = config.secret;
 const stages = [
   "New",
   "Contacted",
-  "Qualified",
   "Proposal",
-  "Negotiation",
+  "Hold",
   "Won",
   "Lost",
 ];
@@ -111,7 +110,20 @@ function verify(password, stored) {
     )
   );
 }
-const clean = (u) => ({
+function encryptAdminPassword(pw) {
+  return SECRET && typeof pw === "string" && pw
+    ? totp.encryptSecret(pw, SECRET)
+    : "";
+}
+function decryptAdminPassword(enc) {
+  if (!SECRET || !enc) return "";
+  try {
+    return totp.decryptSecret(enc, SECRET);
+  } catch {
+    return "";
+  }
+}
+const clean = (u, includeAdminPassword = false) => ({
   id: u.id,
   name: u.name,
   email: u.email,
@@ -119,6 +131,9 @@ const clean = (u) => ({
   active: u.active,
   twoFactorEnabled: Boolean(u.totp?.enabled),
   permissions: permissionsFor(u),
+  ...(includeAdminPassword
+    ? { currentPassword: decryptAdminPassword(u.adminPasswordEnc) }
+    : {}),
 });
 const fail = (status, message) => {
   throw Object.assign(new Error(message), { status });
@@ -702,6 +717,7 @@ const handler = async (req, res) => {
       if (b.newPassword === b.currentPassword)
         fail(400, "Choose a different new password");
       user.passwordHash = hash(b.newPassword);
+      user.adminPasswordEnc = encryptAdminPassword(b.newPassword);
       user.sessionVersion = (user.sessionVersion || 0) + 1;
       audit(db, user, "Updated own password");
       await persist(db);
@@ -823,7 +839,7 @@ const handler = async (req, res) => {
         customFields: Array.isArray(db.customFields) ? db.customFields : [],
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
-          .map(clean),
+          .map((u) => clean(u, user.role === "admin")),
         leads: db.leads
           .filter((l) => user.role === "admin" || l.ownerId === user.id)
           .map((l) => leadForUser(l, user)),
@@ -978,6 +994,7 @@ const handler = async (req, res) => {
         active: b.active ?? true,
         legacyOwnerName: "",
         passwordHash: hash(b.password),
+        adminPasswordEnc: encryptAdminPassword(b.password),
         permissions:
           b.permissions === undefined
             ? { ...defaultPermissions }
@@ -1033,6 +1050,7 @@ const handler = async (req, res) => {
         )
           fail(400, "Password must be 12-200 characters");
         next.passwordHash = hash(b.password);
+        next.adminPasswordEnc = encryptAdminPassword(b.password);
       }
       if (
         b.revokeSessions !== undefined &&
@@ -1083,7 +1101,7 @@ const handler = async (req, res) => {
       await persist(db);
       return reply(200, {
         ok: true,
-        user: clean(target),
+        user: clean(target, true),
         signInRequired: Boolean(revoke && target.id === user.id),
       });
     }
