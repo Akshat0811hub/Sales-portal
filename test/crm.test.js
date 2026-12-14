@@ -1677,3 +1677,100 @@ test("won handover popup data for Recruitment and BGV (23 checks total, resume, 
   assert.equal(bgvWon.data.lead.wonDetails.dealPercent, "12");
   assert.equal(bgvWon.data.lead.wonDetails.checksTotal, 800.5);
 });
+
+test("Wix website webhook receiver, multi-site tagging, secret rotation, and test lead", async () => {
+  const admin = await adminLogin();
+  const ws = await request("/workspace", "GET", undefined, admin);
+  assert.equal(ws.status, 200);
+  const secret = ws.data.websiteConfig?.webhookSecret;
+  assert.ok(secret && secret.length >= 16);
+  assert.equal(ws.data.websiteConfig.websites.length, 2);
+
+  // Admin renames the 2 Wix websites
+  const updatedCfg = await request(
+    "/website-config",
+    "PATCH",
+    {
+      websites: [
+        {
+          id: "site_1",
+          name: "Orbitouch Hiring",
+          domain: "orbitouchhiring.com",
+          defaultService: "Recruitment",
+        },
+        {
+          id: "site_2",
+          name: "Orbitouch Verify",
+          domain: "orbitouchverify.in",
+          defaultService: "BGV",
+        },
+      ],
+    },
+    admin,
+  );
+  assert.equal(updatedCfg.status, 200);
+  assert.equal(updatedCfg.data.websiteConfig.websites[0].name, "Orbitouch Hiring");
+
+  // Missing or wrong token is rejected with 401
+  const badHook = await request("/webhooks/website?site=site_1", "POST", {
+    name: "Bad",
+  });
+  assert.equal(badHook.status, 401);
+
+  // Wix-style nested payload for site_1
+  const hook1 = await request(
+    `/webhooks/website?site=site_1&token=${encodeURIComponent(secret)}`,
+    "POST",
+    {
+      data: {
+        contact: { firstName: "Riya", lastName: "Sharma", email: "riya@acme.in", phone: "9811122233" },
+        submissions: [
+          { label: "Company", value: "Acme Tech" },
+          { label: "City", value: "Noida" },
+          { label: "Message", value: "Need 5 recruiters" },
+        ],
+      },
+    },
+  );
+  assert.equal(hook1.status, 201);
+  assert.equal(hook1.data.websiteName, "Orbitouch Hiring");
+  assert.equal(hook1.data.name, "Riya Sharma");
+
+  // Domain-matched payload for site_2
+  const hook2 = await request(
+    `/webhooks/website?token=${encodeURIComponent(secret)}`,
+    "POST",
+    {
+      fullName: "Karan Verma",
+      phone: "9900112233",
+      siteUrl: "https://www.orbitouchverify.in/contact",
+      message: "Need BGV for 40 employees",
+    },
+  );
+  assert.equal(hook2.status, 201);
+  assert.equal(hook2.data.websiteName, "Orbitouch Verify");
+
+  // Verify both leads appear in workspace with websiteName & extra details
+  const ws2 = await request("/workspace", "GET", undefined, admin);
+  const l1 = ws2.data.leads.find((l) => l.id === hook1.data.id);
+  const l2 = ws2.data.leads.find((l) => l.id === hook2.data.id);
+  assert.equal(l1.source, "Website");
+  assert.equal(l1.websiteName, "Orbitouch Hiring");
+  assert.equal(l1.service, "Recruitment");
+  assert.match(l1.notes, /City: Noida/);
+  assert.equal(l2.websiteName, "Orbitouch Verify");
+  assert.equal(l2.service, "BGV");
+
+  // Rotate secret invalidates old token and enables new token
+  const rotated = await request("/website-config/rotate-secret", "POST", {}, admin);
+  assert.equal(rotated.status, 200);
+  const newSecret = rotated.data.websiteConfig.webhookSecret;
+  assert.notEqual(newSecret, secret);
+  assert.equal(
+    (await request(`/webhooks/website?site=site_1&token=${encodeURIComponent(secret)}`, "POST", { name: "Old" })).status,
+    401,
+  );
+  const testRes = await request("/website-config/test", "POST", { siteId: "site_2" }, admin);
+  assert.equal(testRes.status, 201);
+  assert.equal(testRes.data.lead.websiteName, "Orbitouch Verify");
+});

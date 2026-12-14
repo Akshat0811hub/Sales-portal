@@ -15,6 +15,7 @@
     { "source": "/leads", "destination": "/index.html" },
     { "source": "/recruitment", "destination": "/index.html" },
     { "source": "/bgv", "destination": "/index.html" },
+    { "source": "/website-leads", "destination": "/index.html" },
     { "source": "/pipeline", "destination": "/index.html" },
     { "source": "/follow-ups", "destination": "/index.html" },
     { "source": "/team", "destination": "/index.html" },

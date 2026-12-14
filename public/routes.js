@@ -4,6 +4,7 @@
     Leads: "/leads",
     Recruitment: "/recruitment",
     BGV: "/bgv",
+    "Website Leads": "/website-leads",
     Pipeline: "/pipeline",
     "Follow-ups": "/follow-ups",
     Team: "/team",

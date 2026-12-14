@@ -10,11 +10,14 @@ let state = {
     customFields: [],
     wonConfig: null,
     wonCustomFields: { recruitment: [], bgv: [] },
+    websiteConfig: { webhookSecret: "", websites: [] },
   },
   page = CRM_ROUTES.pageFor(location.pathname) || "Overview",
   query = "",
   stageFilter = "",
   serviceFilter = "",
+  websiteFilter = "",
+  websiteSetupOpen = false,
   priorityFilter = "",
   ownerFilter = "",
   sortBy = "updated",
@@ -22,6 +25,8 @@ let state = {
   archived = false,
   pipelineQuery = "",
   pipelineOwner = "";
+const isWebsiteLead = (l) =>
+  Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
 const PAGE_SIZE = 50;
 let sessionEpoch = 0,
   refreshVersion = 0,
@@ -318,9 +323,19 @@ function playNotifChime() {
   } catch {}
 }
 function notifItems() {
-  if (!state.user) return { urgent: [], later: [], unreadCount: 0, all: [] };
+  if (!state.user)
+    return {
+      due: [],
+      soon: [],
+      urgent: [],
+      later: [],
+      websiteAlerts: [],
+      unreadCount: 0,
+      all: [],
+    };
   const now = Date.now(),
     soonCutoff = now + 15 * 60000,
+    webCutoff = now - 7 * 86400000,
     ack = readNotifSet("orbit_notif_ack"),
     items = [];
   for (const l of pending()) {
@@ -341,6 +356,7 @@ function notifItems() {
     if (!bucket) continue;
     const key = `${l.id}:${l.followUpAt}:${bucket}`;
     items.push({
+      kind: "followup",
       lead: l,
       leadId: l.id,
       timeMs: t,
@@ -351,6 +367,25 @@ function notifItems() {
       key,
     });
   }
+  const websiteAlerts = state.leads
+    .filter((l) => !l.archived && isWebsiteLead(l))
+    .map((l) => {
+      const t = Date.parse(l.createdAt || l.updatedAt) || 0;
+      const key = "web:" + l.id;
+      return {
+        kind: "website",
+        lead: l,
+        leadId: l.id,
+        timeMs: t,
+        websiteName: l.websiteName || "Website",
+        statusText: l.websiteName || "Website",
+        unread: !ack.has(key),
+        key,
+      };
+    })
+    .filter((x) => x.timeMs >= webCutoff)
+    .sort((a, b) => b.timeMs - a.timeMs)
+    .slice(0, 15);
   const due = items
     .filter((x) => x.bucket === "due")
     .sort((a, b) => b.timeMs - a.timeMs);
@@ -366,8 +401,11 @@ function notifItems() {
     soon,
     urgent,
     later,
+    websiteAlerts,
     all: [...urgent, ...later],
-    unreadCount: urgent.filter((x) => x.unread).length,
+    unreadCount:
+      urgent.filter((x) => x.unread).length +
+      websiteAlerts.filter((x) => x.unread).length,
   };
 }
 function hideAlertBanner() {
@@ -380,7 +418,10 @@ function showAlertBanner(item) {
   const banner = $("#alert-banner");
   if (!banner || !state.user) return;
   const l = item.lead;
-  banner.innerHTML = `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
+  const isWeb = item.kind === "website";
+  banner.innerHTML = isWeb
+    ? `<div class="alert-banner-top"><div><div class="eyebrow">🌐 New website lead · ${esc(item.websiteName)}</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.phone || l.email || l.service || "Website form")} · ${esc(date(l.createdAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button></div>`
+    : `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
   banner.hidden = false;
   $("#alert-banner-close").onclick = () => {
     const ack = readNotifSet("orbit_notif_ack");
@@ -422,7 +463,7 @@ function renderNotifPanel() {
   const btn = app.querySelector('[data-action="notifications"]');
   if (btn) btn.setAttribute("aria-expanded", notifOpen ? "true" : "false");
   if (!notifOpen) return;
-  const { due, soon, later, all, unreadCount } = notifItems();
+  const { due, soon, later, websiteAlerts, all, unreadCount } = notifItems();
   const hasNotifApi = typeof Notification !== "undefined";
   const perm = hasNotifApi ? Notification.permission : "unsupported";
   const browserBtn = !hasNotifApi
@@ -432,6 +473,15 @@ function renderNotifPanel() {
       : perm === "granted"
         ? `<span class="pill mfa-on">Desktop alerts: On</span>`
         : `<span class="sub small">Desktop alerts blocked in browser</span>`;
+  const webSection = websiteAlerts.length
+    ? `<div class="notif-group">🌐 New website leads (${websiteAlerts.length})</div>${websiteAlerts
+        .slice(0, 6)
+        .map(
+          (x) =>
+            `<div class="notif-item ${x.unread ? "unread" : ""}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(leadTitle(x.lead))}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.phone || x.lead.email || "Website form")}</div><div class="notif-item-meta"><span class="pill website-pill">🌐 ${esc(x.websiteName)}</span><span class="sub small">${esc(date(x.lead.createdAt))}</span></div></div></div>`,
+        )
+        .join("")}`
+    : "";
   const rowHtml = (x) =>
     `<div class="notif-item ${x.unread ? "unread" : ""}" data-followup="${x.leadId}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(x.lead.name)}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.service || "Follow-up")} · ${esc(owner(x.lead.ownerId))}</div><div class="notif-item-meta"><span class="pill ${x.bucket}">${esc(x.statusText)}</span><span class="sub small">${esc(date(x.lead.followUpAt))}</span></div></div>${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${x.leadId}" title="Mark follow-up complete">✓ Done</button>` : ""}</div>`;
   const sections = [
@@ -455,7 +505,7 @@ function renderNotifPanel() {
           )
           .join("")}`
       : "";
-  panel.innerHTML = `<div class="notif-head"><strong>Follow-up reminders</strong>${unreadCount ? `<button type="button" class="mini-btn" data-action="mark-notifs-read">Mark all read</button>` : '<span class="sub small">All caught up</span>'}</div><div class="notif-controls">${browserBtn}<button type="button" class="mini-btn" data-action="toggle-notif-sound">${notifSoundEnabled() ? "🔊 Sound On" : "🔇 Muted"}</button></div>${sections || (!recentAudit ? empty("No due follow-ups", "Scheduled follow-ups trigger alerts here and on your browser.") : "")}${all.length ? "" : recentAudit ? "" : ""}${recentAudit}`;
+  panel.innerHTML = `<div class="notif-head"><strong>Notifications & reminders</strong>${unreadCount ? `<button type="button" class="mini-btn" data-action="mark-notifs-read">Mark all read</button>` : '<span class="sub small">All caught up</span>'}</div><div class="notif-controls">${browserBtn}<button type="button" class="mini-btn" data-action="toggle-notif-sound">${notifSoundEnabled() ? "🔊 Sound On" : "🔇 Muted"}</button></div>${webSection}${sections || (!webSection && !recentAudit ? empty("No alerts yet", "Website leads and scheduled follow-ups trigger alerts here and on your browser.") : "")}${all.length ? "" : ""}${recentAudit}`;
 }
 function updateNotifUI() {
   const badge = $("#notif-badge");
@@ -469,10 +519,16 @@ function updateNotifUI() {
 function checkFollowUpAlerts(initialLoad = false) {
   if (!state.user) return;
   const now = Date.now();
-  const { urgent } = notifItems();
+  const { urgent, websiteAlerts } = notifItems();
   const ack = readNotifSet("orbit_notif_ack");
   const fired = readNotifSet("orbit_notif_fired");
   let newlyFired = null;
+  for (const item of websiteAlerts) {
+    if (ack.has(item.key) || fired.has(item.key)) continue;
+    const isOldOnLoad = initialLoad && now - item.timeMs > 2 * 3600000;
+    fired.add(item.key);
+    if (!isOldOnLoad && !newlyFired) newlyFired = item;
+  }
   for (const item of urgent) {
     if (ack.has(item.key) || fired.has(item.key)) continue;
     const isAncientOverdue = initialLoad && now - item.timeMs > 2 * 3600000;
@@ -489,10 +545,15 @@ function checkFollowUpAlerts(initialLoad = false) {
       Notification.permission === "granted"
     ) {
       try {
+        const isWeb = newlyFired.kind === "website";
         const n = new Notification(
-          `Orbit Follow-up (${newlyFired.statusText})`,
+          isWeb
+            ? `New Website Lead · ${newlyFired.websiteName}`
+            : `Orbit Follow-up (${newlyFired.statusText})`,
           {
-            body: `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
+            body: isWeb
+              ? `${leadTitle(newlyFired.lead)}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""}${newlyFired.lead.phone ? " · " + newlyFired.lead.phone : ""}`
+              : `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
             tag: newlyFired.key,
           },
         );
@@ -525,13 +586,20 @@ function ensureNotifTimers() {
       )
         return;
       const epoch = sessionEpoch;
+      const prevCount = state.leads.length;
       try {
         const ws = await api("/workspace");
         if (!ws?.user || epoch !== sessionEpoch) return;
         state = ws;
+        if (
+          ws.leads.length !== prevCount &&
+          !document.activeElement?.matches("input, textarea, select")
+        ) {
+          render();
+        }
         checkFollowUpAlerts(false);
       } catch {}
-    }, 60000);
+    }, 30000);
 }
 async function api(url, method = "GET", data) {
   const epoch = sessionEpoch;
@@ -673,8 +741,16 @@ function login(message = "") {
   hideAlertBanner();
   sessionEpoch++;
   refreshVersion++;
-  state = { leads: [], users: [], stages: [], audit: [], customFields: [] };
-  query = stageFilter = serviceFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
+  state = {
+    leads: [],
+    users: [],
+    stages: [],
+    audit: [],
+    customFields: [],
+    websiteConfig: { webhookSecret: "", websites: [] },
+  };
+  query = stageFilter = serviceFilter = websiteFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
+  websiteSetupOpen = false;
   sortBy = "updated";
   leadPage = 1;
   archived = false;
@@ -743,12 +819,14 @@ function render() {
       Leads: activeLeads.length,
       Recruitment: activeLeads.filter((l) => l.service === "Recruitment").length,
       BGV: activeLeads.filter((l) => l.service === "BGV").length,
+      "Website Leads": activeLeads.filter(isWebsiteLead).length,
     },
     nav = [
       ["Overview", "◫"],
       ["Leads", "◎"],
       ["Recruitment", "◈"],
       ["BGV", "◇"],
+      ["Website Leads", "🌐"],
       ["Pipeline", "▥"],
       ["Follow-ups", "◷"],
       ...(admin
@@ -762,7 +840,7 @@ function render() {
   const storagePill = storageInfo
     ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
     : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
 }
@@ -776,6 +854,8 @@ function view() {
       return leadsView("Recruitment");
     case "BGV":
       return leadsView("BGV");
+    case "Website Leads":
+      return websiteLeadsView();
     case "Pipeline":
       return pipeline();
     case "Follow-ups":
@@ -883,18 +963,23 @@ function overview() {
     true,
   )}</section>`;
 }
-function filtered(forced = "") {
+function filtered(forced = "", onlyWebsite = false) {
   const q = query.trim().toLowerCase();
   const activeService = forced || serviceFilter;
+  const activeWebsite = onlyWebsite ? websiteFilter : "";
   const list = state.leads.filter(
     (l) =>
       Boolean(l.archived) === archived &&
+      (!onlyWebsite || isWebsiteLead(l)) &&
+      (!activeWebsite ||
+        (l.websiteId || l.websiteName || "Website") === activeWebsite ||
+        l.websiteName === activeWebsite) &&
       (!stageFilter || l.stage === stageFilter) &&
       (!activeService || l.service === activeService) &&
       (!priorityFilter || l.priority === priorityFilter) &&
       (!ownerFilter || l.ownerId === ownerFilter) &&
       (!q ||
-        `${l.name} ${l.company} ${l.email} ${l.phone} ${l.service || ""} ${l.source || ""} ${l.tags || ""} ${l.notes || ""} ${Object.values(l.customFields || {}).join(" ")}`
+        `${l.name} ${l.company} ${l.email} ${l.phone} ${l.service || ""} ${l.source || ""} ${l.websiteName || ""} ${l.tags || ""} ${l.notes || ""} ${Object.values(l.customFields || {}).join(" ")}`
           .toLowerCase()
           .includes(q)),
   );
@@ -920,12 +1005,13 @@ function filtered(forced = "") {
   });
   return list;
 }
-function leadCountHtml(leads, forced = "") {
+function leadCountHtml(leads, forced = "", onlyWebsite = false) {
   const admin = isAdmin();
   const activeService = forced || serviceFilter;
   const scopeLeads = state.leads.filter(
     (l) =>
       Boolean(l.archived) === archived &&
+      (!onlyWebsite || isWebsiteLead(l)) &&
       (!activeService || l.service === activeService),
   );
   const rec = leads.filter((l) => l.service === "Recruitment").length;
@@ -933,7 +1019,7 @@ function leadCountHtml(leads, forced = "") {
   const selectedOwnerName = ownerFilter ? owner(ownerFilter) : "";
   const heading = selectedOwnerName
     ? `Total leads for ${esc(selectedOwnerName)}: <strong>${leads.length}</strong>`
-    : `Total leads: <strong>${leads.length}</strong>`;
+    : `Total ${onlyWebsite ? "website " : ""}leads: <strong>${leads.length}</strong>`;
   const ownerChips = admin
     ? `<div class="owner-chips"><button type="button" class="mini-btn owner-chip ${!ownerFilter ? "active" : ""}" data-owner-chip="">All (${scopeLeads.length})</button>${state.users
         .filter((u) => u.active || u.id === ownerFilter || scopeLeads.some((l) => l.ownerId === u.id))
@@ -947,14 +1033,62 @@ function leadCountHtml(leads, forced = "") {
 }
 function refreshLeadList() {
   const forced = forcedService();
-  const list = filtered(forced);
+  const onlyWebsite = page === "Website Leads";
+  const list = filtered(forced, onlyWebsite);
   if ($("#lead-count-bar"))
-    $("#lead-count-bar").innerHTML = leadCountHtml(list, forced);
+    $("#lead-count-bar").innerHTML = leadCountHtml(list, forced, onlyWebsite);
   if ($("#lead-table")) $("#lead-table").innerHTML = table(list);
 }
-function leadsView(forced = "") {
-  const list = filtered(forced);
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><div class="lead-count-bar" id="lead-count-bar">${leadCountHtml(list, forced)}</div><section class="panel" id="lead-table">${table(list)}</section>`;
+function leadsView(forced = "", onlyWebsite = false) {
+  const list = filtered(forced, onlyWebsite);
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, website, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><div class="lead-count-bar" id="lead-count-bar">${leadCountHtml(list, forced, onlyWebsite)}</div><section class="panel" id="lead-table">${table(list)}</section>`;
+}
+function wixSetupHtml() {
+  const cfg = state.websiteConfig || {};
+  const sites = Array.isArray(cfg.websites) ? cfg.websites : [];
+  const secret = cfg.webhookSecret || "";
+  const baseUrl = location.origin + "/api/webhooks/website";
+  const activeUsers = state.users.filter((u) => u.active);
+  return `<section class="panel wix-setup-panel sectiongap-bottom"><div class="panelhead"><div><h2>Connect your 2 Wix websites</h2><span class="sub small">Each website gets its own Webhook URL so every form submission lands here with the exact website tag &amp; live notification.</span></div>${secret ? `<button type="button" class="mini-btn" data-action="rotate-webhook-secret" title="Generate a new webhook secret">↻ Rotate token</button>` : ""}</div><div class="panelbody"><form id="website-config-form"><div id="wix-sites-list" class="wix-sites-list">${sites
+    .map((w, idx) => {
+      const hookUrl = `${baseUrl}?site=${encodeURIComponent(w.id)}&token=${encodeURIComponent(secret)}`;
+      return `<div class="wix-site-card" data-wix-row="${idx}"><div class="wix-site-fields"><label class="field">Website name *<input name="name_${idx}" required value="${esc(w.name)}" placeholder="e.g. Orbitouch Recruitment"></label><label class="field">Domain (optional)<input name="domain_${idx}" value="${esc(w.domain || "")}" placeholder="e.g. orbitouch.in"></label><label class="field">Default service<select name="service_${idx}"><option value="">Auto / None</option>${options(["Recruitment", "BGV"], w.defaultService || "")}</select></label><label class="field">Assign to<select name="owner_${idx}"><option value="">Primary Admin</option>${activeUsers.map((u) => `<option value="${u.id}" ${w.defaultOwnerId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label></div><input type="hidden" name="id_${idx}" value="${esc(w.id)}"><div class="wix-hook-row"><code class="wix-hook-url" title="${esc(hookUrl)}">${esc(hookUrl)}</code><div class="actions"><button type="button" class="mini-btn" data-copy-hook="${esc(hookUrl)}">📋 Copy URL</button><button type="button" class="mini-btn" data-test-website="${esc(w.id)}">⚡ Test lead</button>${sites.length > 1 ? `<button type="button" class="mini-btn danger-btn" data-remove-wix="${idx}">✕</button>` : ""}</div></div></div>`;
+    })
+    .join("")}</div><div class="wix-setup-actions"><button type="button" class="mini-btn" data-action="add-website-row">＋ Add another website</button><button class="primary">Save website settings</button></div><p class="error" id="wix-config-error" role="alert"></p></form><div class="wix-guide"><strong>Wix par kya karna hai (2 minutes setup):</strong><ol><li>Apne Wix Dashboard mein jaayein → <strong>Automations</strong> → <strong>+ New Automation</strong> → <strong>Start from Scratch</strong>.</li><li><strong>Trigger</strong> select karein: <strong>Wix Forms → A form is submitted</strong> (All forms ya specific contact form).</li><li><strong>Action</strong> select karein: <strong>Send webhook</strong> (ya <em>Send via webhook</em>), aur upar se uss website ka <strong>Webhook URL copy</strong> karke <strong>Target URL</strong> mein paste karein.</li><li><strong>Activate</strong> kar dein — ab jab bhi koi form bharega, lead turant yahan aa jayegi aur bell notification bajegi. Dono Wix websites par apna-apna URL lagayein.</li></ol></div></div></section>`;
+}
+function websiteLeadsView() {
+  const admin = isAdmin();
+  const allWeb = state.leads.filter(
+    (l) => Boolean(l.archived) === archived && isWebsiteLead(l),
+  );
+  const configured = Array.isArray(state.websiteConfig?.websites)
+    ? state.websiteConfig.websites
+    : [];
+  const siteMap = new Map();
+  for (const w of configured) {
+    siteMap.set(w.id, { id: w.id, name: w.name, count: 0 });
+  }
+  for (const l of allWeb) {
+    const key = l.websiteId || l.websiteName || "Website";
+    if (!siteMap.has(key)) {
+      siteMap.set(key, {
+        id: key,
+        name: l.websiteName || key,
+        count: 0,
+      });
+    }
+    siteMap.get(key).count++;
+  }
+  const siteChips = `<div class="wix-filter-bar"><button type="button" class="mini-btn owner-chip ${!websiteFilter ? "active" : ""}" data-website-chip="">🌐 All Websites (${allWeb.length})</button>${Array.from(
+    siteMap.values(),
+  )
+    .map(
+      (s) =>
+        `<button type="button" class="mini-btn owner-chip ${websiteFilter === s.id || websiteFilter === s.name ? "active" : ""}" data-website-chip="${esc(s.id)}">${esc(s.name)} (${s.count})</button>`,
+    )
+    .join("")}</div>`;
+  const showSetup = admin && (websiteSetupOpen || allWeb.length === 0);
+  return `${showSetup ? wixSetupHtml() : ""}${siteChips}${leadsView("", true)}`;
 }
 function table(leads, compact = false) {
   if (!leads.length)
@@ -983,7 +1117,11 @@ function table(leads, compact = false) {
         tel || wa
           ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">Call</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}</div>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
+      const webBadge =
+        l.websiteName || l.source === "Website"
+          ? `<span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>`
+          : "";
+      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -1067,10 +1205,37 @@ function bind() {
           notifOpen = false;
           renderNotifPanel();
         }
+        const ack = readNotifSet("orbit_notif_ack");
+        if (ack && !ack.has("web:" + el.dataset.lead)) {
+          ack.add("web:" + el.dataset.lead);
+          writeNotifSet("orbit_notif_ack", ack);
+          updateNotifUI();
+        }
         openLead(el.dataset.lead);
       } else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
-        $("#lead-table").innerHTML = table(filtered(forcedService()));
+        refreshLeadList();
+      } else if (el.dataset.websiteChip !== undefined) {
+        websiteFilter = el.dataset.websiteChip;
+        leadPage = 1;
+        render();
+      } else if (el.dataset.copyHook) {
+        try {
+          await navigator.clipboard.writeText(el.dataset.copyHook);
+          toast("Webhook URL copied");
+        } catch {
+          toast("Copy failed — select and copy the URL manually");
+        }
+      } else if (el.dataset.testWebsite) {
+        el.disabled = true;
+        await api("/website-config/test", "POST", {
+          siteId: el.dataset.testWebsite,
+        });
+        await refresh();
+        toast("Test website lead added");
+      } else if (el.dataset.removeWix !== undefined) {
+        const row = el.closest("[data-wix-row]");
+        if (row) row.remove();
       } else if (el.dataset.ownerChip !== undefined) {
         ownerFilter = el.dataset.ownerChip;
         leadPage = 1;
@@ -1141,9 +1306,35 @@ function bind() {
             } catch {}
             renderNotifPanel();
             break;
+          case "toggle-wix-setup":
+            websiteSetupOpen = !websiteSetupOpen;
+            render();
+            break;
+          case "add-website-row": {
+            const listEl = $("#wix-sites-list");
+            if (!listEl) break;
+            const idx = listEl.querySelectorAll("[data-wix-row]").length;
+            const secret = state.websiteConfig?.webhookSecret || "";
+            const newId = "site_" + (idx + 1);
+            const hookUrl = `${location.origin}/api/webhooks/website?site=${encodeURIComponent(newId)}&token=${encodeURIComponent(secret)}`;
+            const activeUsers = state.users.filter((u) => u.active);
+            listEl.insertAdjacentHTML(
+              "beforeend",
+              `<div class="wix-site-card" data-wix-row="${idx}"><div class="wix-site-fields"><label class="field">Website name *<input name="name_${idx}" required value="Website ${idx + 1}" placeholder="Website name"></label><label class="field">Domain (optional)<input name="domain_${idx}" value="" placeholder="e.g. mysite.com"></label><label class="field">Default service<select name="service_${idx}"><option value="">Auto / None</option>${options(["Recruitment", "BGV"], "")}</select></label><label class="field">Assign to<select name="owner_${idx}"><option value="">Primary Admin</option>${activeUsers.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></label></div><input type="hidden" name="id_${idx}" value="${esc(newId)}"><div class="wix-hook-row"><code class="wix-hook-url">${esc(hookUrl)}</code><div class="actions"><button type="button" class="mini-btn" data-copy-hook="${esc(hookUrl)}">📋 Copy URL</button><button type="button" class="mini-btn danger-btn" data-remove-wix="${idx}">✕</button></div></div></div>`,
+            );
+            break;
+          }
+          case "rotate-webhook-secret":
+            el.disabled = true;
+            await api("/website-config/rotate-secret", "POST", {});
+            await refresh();
+            toast("Webhook token rotated — update URLs on Wix");
+            break;
           case "mark-notifs-read": {
             const ack = readNotifSet("orbit_notif_ack");
-            for (const item of notifItems().urgent) ack.add(item.key);
+            const { urgent, websiteAlerts } = notifItems();
+            for (const item of urgent) ack.add(item.key);
+            for (const item of websiteAlerts) ack.add(item.key);
             writeNotifSet("orbit_notif_ack", ack);
             hideAlertBanner();
             updateNotifUI();
@@ -1217,6 +1408,34 @@ function bind() {
     sortBy = e.target.value;
     leadPage = 1;
     refreshLeadList();
+  });
+  $("#website-config-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button.primary");
+    if ($("#wix-config-error")) $("#wix-config-error").textContent = "";
+    const rows = Array.from(e.target.querySelectorAll("[data-wix-row]"));
+    const websites = rows.map((row, idx) => {
+      const i = row.dataset.wixRow;
+      return {
+        id: (row.querySelector(`[name="id_${i}"]`)?.value || `site_${idx + 1}`).trim(),
+        name: (row.querySelector(`[name="name_${i}"]`)?.value || "").trim(),
+        domain: (row.querySelector(`[name="domain_${i}"]`)?.value || "").trim(),
+        defaultService: row.querySelector(`[name="service_${i}"]`)?.value || "",
+        defaultOwnerId: row.querySelector(`[name="owner_${i}"]`)?.value || "",
+        active: true,
+      };
+    });
+    btn.disabled = true;
+    try {
+      await api("/website-config", "PATCH", { websites });
+      await refresh();
+      toast("Website settings saved");
+    } catch (err) {
+      if ($("#wix-config-error")) $("#wix-config-error").textContent = err.message;
+      else toast(err.message);
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
   });
   $("#pipeline-search")?.addEventListener("input", (e) => {
     pipelineQuery = e.target.value;
@@ -1804,7 +2023,7 @@ function openLead(id, prefill = null) {
       ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>` : ""}${mail ? `<a class="chip-link" href="${esc(mail)}">✉ Email</a>` : ""}</div>`
       : "";
   const metaStrip = id
-    ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}</div>`
+    ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}${l.websiteName || l.source === "Website" ? ` · Website: <strong>🌐 ${esc(l.websiteName || "Website")}</strong>` : ""}</div>`
     : "";
   const wonDetailsSummary =
     id && l.stage === "Won"

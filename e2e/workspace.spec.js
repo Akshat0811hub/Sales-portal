@@ -637,3 +637,45 @@ test("won popup opens automatically on Won transition for Recruitment (with resu
   await expect(page.getByRole("dialog")).toContainText("1,250");
   expect(errors).toEqual([]);
 });
+
+test("Website Leads page isolates Wix submissions by website and triggers notification", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await login(page, "admin@example.test", "/");
+
+  await page.locator('nav [data-page="Website Leads"]').click();
+  await expect(page).toHaveURL(/\/website-leads$/);
+  await expect(page.getByRole("heading", { name: "Website leads." })).toBeVisible();
+
+  const wixSetupBtn = page.locator('[data-action="toggle-wix-setup"]');
+  if ((await page.locator('input[name="name_0"]').count()) === 0) {
+    await wixSetupBtn.click();
+  }
+
+  // Rename Website 1 & Website 2 and save
+  await page.locator('input[name="name_0"]').fill("Site Alpha");
+  await page.locator('input[name="name_1"]').fill("Site Beta");
+  await page.getByRole("button", { name: "Save website settings" }).click();
+  await expect(page.locator("#toast")).toContainText("Website settings saved");
+
+  // Trigger a test lead on Site Alpha
+  await page.locator('[data-test-website="site_1"]').click();
+  await expect(page.locator("#lead-table")).toContainText("Test Website Lead");
+  await expect(page.locator("#lead-table")).toContainText("Site Alpha");
+
+  // Notification badge and panel show the new website lead
+  await expect(page.locator("#notif-badge")).toBeVisible();
+  await page.locator('[data-action="notifications"]').click();
+  await expect(page.locator("#notif-panel")).toContainText("New website leads");
+  await expect(page.locator("#notif-panel")).toContainText("Site Alpha");
+
+  // Filtering by Site Beta hides Site Alpha lead
+  await page.locator('[data-website-chip="site_2"]').click();
+  await expect(page.locator("#lead-table")).not.toContainText("Test Website Lead");
+  await page.locator('[data-website-chip="site_1"]').click();
+  await expect(page.locator("#lead-table")).toContainText("Test Website Lead");
+
+  expect(errors).toEqual([]);
+});

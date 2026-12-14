@@ -153,7 +153,12 @@ function audit(db, user, action, leadId) {
     time: stamp(),
   });
 }
-async function body(req, maxBytes = 262144) {
+async function body(req, maxBytes = 262144, allowFormEncoded = false) {
+  const isFormEncoded =
+    allowFormEncoded &&
+    /^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(
+      req.headers["content-type"] || "",
+    );
   // Vercel may provide a parsed body getter that throws on invalid JSON.
   let parsedBody;
   try {
@@ -162,11 +167,15 @@ async function body(req, maxBytes = 262144) {
     fail(400, "Invalid JSON");
   }
   if (parsedBody !== undefined) {
+    if (isFormEncoded && typeof parsedBody === "object" && !Buffer.isBuffer(parsedBody)) {
+      return parsedBody;
+    }
     const raw =
       typeof parsedBody === "string" || Buffer.isBuffer(parsedBody)
         ? parsedBody.toString()
         : JSON.stringify(parsedBody);
     if (Buffer.byteLength(raw) > maxBytes) fail(413, "Request too large");
+    if (isFormEncoded) return Object.fromEntries(new URLSearchParams(raw));
     try {
       return JSON.parse(raw);
     } catch {
@@ -181,11 +190,332 @@ async function body(req, maxBytes = 262144) {
     if (size > maxBytes) fail(413, "Request too large");
     chunks.push(buffer);
   }
+  const rawText = Buffer.concat(chunks).toString("utf8");
+  if (isFormEncoded) return Object.fromEntries(new URLSearchParams(rawText));
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    return JSON.parse(rawText || "{}");
   } catch {
     fail(400, "Invalid JSON");
   }
+}
+const DEFAULT_WEBSITES = [
+  {
+    id: "site_1",
+    name: "Website 1",
+    domain: "",
+    defaultService: "Recruitment",
+    defaultOwnerId: "",
+    active: true,
+  },
+  {
+    id: "site_2",
+    name: "Website 2",
+    domain: "",
+    defaultService: "BGV",
+    defaultOwnerId: "",
+    active: true,
+  },
+];
+function ensureWebsiteConfig(db) {
+  let changed = false;
+  if (!db.websiteConfig || typeof db.websiteConfig !== "object") {
+    db.websiteConfig = {};
+    changed = true;
+  }
+  if (
+    typeof db.websiteConfig.webhookSecret !== "string" ||
+    db.websiteConfig.webhookSecret.length < 16
+  ) {
+    db.websiteConfig.webhookSecret = crypto
+      .randomBytes(18)
+      .toString("base64url");
+    changed = true;
+  }
+  if (
+    !Array.isArray(db.websiteConfig.websites) ||
+    !db.websiteConfig.websites.length
+  ) {
+    db.websiteConfig.websites = DEFAULT_WEBSITES.map((w) => ({ ...w }));
+    changed = true;
+  }
+  return { config: db.websiteConfig, changed };
+}
+function flattenWebhookFields(obj, out = {}, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 4) return out;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      if (item && typeof item === "object") {
+        const k = text(item.label || item.name || item.key || item.fieldName || "", 80);
+        const v = item.value ?? item.answer ?? item.text ?? item.content;
+        if (k && v !== undefined && v !== null && typeof v !== "object") {
+          out[k] = text(v, 1000);
+        } else {
+          flattenWebhookFields(item, out, depth + 1);
+        }
+      }
+    }
+    return out;
+  }
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined || val === null || val === "") continue;
+    if (typeof val === "object") {
+      flattenWebhookFields(val, out, depth + 1);
+    } else if (!Object.hasOwn(out, key)) {
+      out[key] = text(val, 1000);
+    }
+  }
+  return out;
+}
+function pickField(flat, keys) {
+  const entries = Object.entries(flat);
+  for (const k of keys) {
+    const target = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const found = entries.find(
+      ([ek, ev]) =>
+        ev && ek.toLowerCase().replace(/[^a-z0-9]/g, "") === target,
+    );
+    if (found) return found[1];
+  }
+  return "";
+}
+function parseWebsiteLeadPayload(raw) {
+  const flat = flattenWebhookFields(raw);
+  const firstName = pickField(flat, ["firstName", "first_name", "fname"]);
+  const lastName = pickField(flat, ["lastName", "last_name", "lname"]);
+  const fullName =
+    pickField(flat, [
+      "contactPerson",
+      "contact_person",
+      "fullName",
+      "full_name",
+      "name",
+      "contactName",
+      "contact_name",
+      "yourName",
+      "clientName",
+    ]) || [firstName, lastName].filter(Boolean).join(" ").trim();
+  const phone = pickField(flat, [
+    "phone",
+    "phoneNumber",
+    "phone_number",
+    "mobile",
+    "mobileNumber",
+    "tel",
+    "whatsapp",
+    "contactNumber",
+  ]);
+  const email = pickField(flat, [
+    "email",
+    "emailAddress",
+    "email_address",
+    "workEmail",
+  ]);
+  const company = pickField(flat, [
+    "company",
+    "companyName",
+    "company_name",
+    "organization",
+    "organisation",
+    "businessName",
+  ]);
+  const rawService = pickField(flat, [
+    "service",
+    "serviceType",
+    "service_type",
+    "category",
+    "interest",
+    "lookingFor",
+  ]);
+  const rawMessage = pickField(flat, [
+    "notes",
+    "message",
+    "comments",
+    "comment",
+    "description",
+    "inquiry",
+    "enquiry",
+    "requirements",
+    "details",
+  ]);
+  const websiteHint = pickField(flat, [
+    "site",
+    "siteId",
+    "siteName",
+    "website",
+    "websiteName",
+    "sourceSite",
+    "siteUrl",
+    "site_url",
+    "pageUrl",
+    "page_url",
+    "url",
+  ]);
+  const ignoredKeys = new Set([
+    "firstname",
+    "lastname",
+    "fname",
+    "lname",
+    "contactperson",
+    "fullname",
+    "name",
+    "contactname",
+    "yourname",
+    "clientname",
+    "phone",
+    "phonenumber",
+    "mobile",
+    "mobilenumber",
+    "tel",
+    "whatsapp",
+    "contactnumber",
+    "email",
+    "emailaddress",
+    "workemail",
+    "company",
+    "companyname",
+    "organization",
+    "organisation",
+    "businessname",
+    "service",
+    "servicetype",
+    "category",
+    "interest",
+    "lookingfor",
+    "notes",
+    "message",
+    "comments",
+    "comment",
+    "description",
+    "inquiry",
+    "enquiry",
+    "requirements",
+    "details",
+    "site",
+    "siteid",
+    "sitename",
+    "website",
+    "websitename",
+    "sourcesite",
+    "token",
+    "secret",
+    "webhooksecret",
+  ]);
+  const extraLines = [];
+  for (const [k, v] of Object.entries(flat)) {
+    const norm = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (ignoredKeys.has(norm) || !v) continue;
+    if (extraLines.length < 15) extraLines.push(`- ${k}: ${v}`);
+  }
+  const notesParts = [];
+  if (rawMessage) notesParts.push(rawMessage);
+  if (extraLines.length)
+    notesParts.push("Website form details:\n" + extraLines.join("\n"));
+  let service = "";
+  if (/bgv|background|verif/i.test(rawService)) service = "BGV";
+  else if (/recruit|hiring|staff|talent|hr/i.test(rawService))
+    service = "Recruitment";
+  return {
+    name: text(fullName || company || email || phone || "Website Visitor", 140),
+    company: text(company, 140),
+    phone: text(phone, 60),
+    email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? text(email, 140) : "",
+    service,
+    notes: text(notesParts.join("\n\n"), 5000),
+    websiteHint: text(websiteHint, 200),
+  };
+}
+function matchWebsite(cfg, hint, referer = "") {
+  const list = Array.isArray(cfg?.websites) ? cfg.websites : DEFAULT_WEBSITES;
+  const candidates = [hint, referer].filter(Boolean);
+  for (const raw of candidates) {
+    const low = raw.toLowerCase().trim();
+    const host = (() => {
+      try {
+        return new URL(raw.includes("://") ? raw : "https://" + raw).hostname
+          .replace(/^www\./, "")
+          .toLowerCase();
+      } catch {
+        return "";
+      }
+    })();
+    const matched = list.find((w) => {
+      if (w.id.toLowerCase() === low || w.name.toLowerCase() === low)
+        return true;
+      if (w.domain) {
+        const wDom = w.domain
+          .replace(/^https?:\/\//i, "")
+          .replace(/^www\./, "")
+          .split("/")[0]
+          .toLowerCase();
+        if (wDom && (low.includes(wDom) || host === wDom)) return true;
+      }
+      return false;
+    });
+    if (matched) return matched;
+  }
+  if (hint) {
+    return {
+      id: text(hint, 60).toLowerCase().replace(/[^a-z0-9_-]+/g, "_") || "site_custom",
+      name: text(hint, 80),
+      domain: "",
+      defaultService: "",
+      defaultOwnerId: "",
+      active: true,
+    };
+  }
+  return list[0] || DEFAULT_WEBSITES[0];
+}
+function createWebsiteLead(db, website, parsed, actorLabel = "Website Form") {
+  const activeAdmins = db.users.filter((u) => u.active && u.role === "admin");
+  const owner =
+    db.users.find((u) => u.active && u.id === website.defaultOwnerId) ||
+    activeAdmins[0] ||
+    db.users.find((u) => u.active);
+  if (!owner) fail(500, "No active user available to receive website leads");
+  const service = parsed.service || website.defaultService || "Recruitment";
+  const now = stamp();
+  const lead = {
+    id: crypto.randomUUID(),
+    name: parsed.name || "Website Visitor",
+    company: parsed.company || "",
+    phone: parsed.phone || "",
+    email: parsed.email || "",
+    service: services.includes(service) ? service : "",
+    value: 0,
+    source: "Website",
+    websiteId: website.id,
+    websiteName: website.name,
+    priority: "High",
+    stage: "New",
+    ownerId: owner.id,
+    followUpAt: "",
+    expectedCloseAt: "",
+    tags: "Website",
+    lostReason: "",
+    closedAt: "",
+    notes: parsed.notes || "",
+    customFields: {},
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    activities: [
+      {
+        id: crypto.randomUUID(),
+        type: "note",
+        text: `Lead received from ${website.name}`,
+        by: actorLabel,
+        at: now,
+      },
+    ],
+  };
+  db.leads.unshift(lead);
+  audit(
+    db,
+    { name: website.name },
+    `received website lead: ${lead.name}${lead.company ? ` (${lead.company})` : ""}`,
+    lead.id,
+  );
+  return lead;
 }
 const services = ["", "Recruitment", "BGV"];
 const defaultFieldDefs = [
@@ -513,6 +843,10 @@ const apiRoutes = [
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
+  [/^\/api\/webhooks\/website$/, ["POST"]],
+  [/^\/api\/website-config$/, ["PATCH"]],
+  [/^\/api\/website-config\/rotate-secret$/, ["POST"]],
+  [/^\/api\/website-config\/test$/, ["POST"]],
 ];
 const tokenKey = (token) =>
   crypto.createHash("sha256").update(token).digest("hex");
@@ -609,28 +943,31 @@ const handler = async (req, res) => {
         { Allow: endpoint[1].join(", ") },
       );
     config.validateRuntime();
+    const isWebhook = route === "/api/webhooks/website";
     if (method !== "GET") {
-      if (req.headers["sec-fetch-site"] === "cross-site")
-        fail(403, "Cross-origin request blocked");
-      if (req.headers.origin) {
-        let origin;
-        try {
-          origin = new URL(req.headers.origin);
-        } catch {
+      if (!isWebhook) {
+        if (req.headers["sec-fetch-site"] === "cross-site")
           fail(403, "Cross-origin request blocked");
+        if (req.headers.origin) {
+          let origin;
+          try {
+            origin = new URL(req.headers.origin);
+          } catch {
+            fail(403, "Cross-origin request blocked");
+          }
+          const expectedHost = config.trustProxy
+            ? String(req.headers["x-forwarded-host"] || "")
+                .split(",")[0]
+                .trim() || req.headers.host
+            : req.headers.host;
+          if (
+            !["http:", "https:"].includes(origin.protocol) ||
+            (config.appOrigin
+              ? origin.origin !== config.appOrigin
+              : origin.host !== expectedHost)
+          )
+            fail(403, "Cross-origin request blocked");
         }
-        const expectedHost = config.trustProxy
-          ? String(req.headers["x-forwarded-host"] || "")
-              .split(",")[0]
-              .trim() || req.headers.host
-          : req.headers.host;
-        if (
-          !["http:", "https:"].includes(origin.protocol) ||
-          (config.appOrigin
-            ? origin.origin !== config.appOrigin
-            : origin.host !== expectedHost)
-        )
-          fail(403, "Cross-origin request blocked");
       }
       let hasBody = Number(req.headers["content-length"] || 0) > 0;
       if (!hasBody) {
@@ -640,10 +977,11 @@ const handler = async (req, res) => {
           fail(400, "Invalid JSON");
         }
       }
-      if (
-        (method !== "DELETE" || hasBody) &&
-        !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")
-      )
+      const ct = req.headers["content-type"] || "";
+      const validCt = isWebhook
+        ? /^application\/(?:json|x-www-form-urlencoded)(?:\s*;|$)/i.test(ct)
+        : /^application\/json(?:\s*;|$)/i.test(ct);
+      if ((method !== "DELETE" || hasBody) && !validCt)
         fail(415, "Content-Type must be application/json");
     }
     const maxBodyBytes = /^\/api\/leads\/[^/]+\/won$/.test(route)
@@ -660,12 +998,55 @@ const handler = async (req, res) => {
         }
       }
     }
-    const payload = needsBody ? await body(req, maxBodyBytes) : {};
+    const payload = needsBody ? await body(req, maxBodyBytes, isWebhook) : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
     let db = await load();
     if (route === "/api/health")
       return reply(200, { status: "ok", setupRequired: !db.users.length });
+    if (route === "/api/webhooks/website" && method === "POST") {
+      const { config: siteCfg } = ensureWebsiteConfig(db);
+      const authHeader = String(req.headers.authorization || "");
+      const bearer = /^Bearer\s+(.+)$/i.test(authHeader)
+        ? authHeader.replace(/^Bearer\s+/i, "").trim()
+        : "";
+      const providedSecret = text(
+        u.searchParams.get("token") ||
+          u.searchParams.get("secret") ||
+          req.headers["x-webhook-secret"] ||
+          bearer ||
+          "",
+        200,
+      );
+      const expectedSecret =
+        process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret;
+      const a = Buffer.from(providedSecret);
+      const b = Buffer.from(String(expectedSecret || ""));
+      if (!providedSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b))
+        fail(401, "Invalid website webhook token");
+      const parsed = parseWebsiteLeadPayload(payload);
+      const siteHint = text(
+        u.searchParams.get("site") ||
+          u.searchParams.get("website") ||
+          parsed.websiteHint ||
+          "",
+        200,
+      );
+      const website = matchWebsite(
+        siteCfg,
+        siteHint,
+        String(req.headers.referer || req.headers.origin || ""),
+      );
+      const lead = createWebsiteLead(db, website, parsed, "Wix / Website");
+      await persist(db);
+      return reply(201, {
+        ok: true,
+        id: lead.id,
+        name: lead.name,
+        websiteId: lead.websiteId,
+        websiteName: lead.websiteName,
+      });
+    }
     if (route === "/api/login" && method === "POST") {
       const now = Date.now();
       const b = payload,
@@ -946,7 +1327,13 @@ const handler = async (req, res) => {
       );
     }
     if (route === "/api/me") return reply(200, { user: clean(user) });
-    if (route === "/api/workspace" && method === "GET")
+    if (route === "/api/workspace" && method === "GET") {
+      const { config: siteCfg, changed: siteCfgChanged } = ensureWebsiteConfig(db);
+      if (siteCfgChanged && user.role === "admin") {
+        try {
+          await persist(db);
+        } catch {}
+      }
       return reply(200, {
         user: clean(user),
         stages,
@@ -961,6 +1348,21 @@ const handler = async (req, res) => {
             ? db.wonCustomFields.bgv
             : [],
         },
+        websiteConfig:
+          user.role === "admin"
+            ? {
+                webhookSecret:
+                  process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+                websites: siteCfg.websites,
+              }
+            : {
+                websites: siteCfg.websites.map((w) => ({
+                  id: w.id,
+                  name: w.name,
+                  domain: w.domain,
+                  defaultService: w.defaultService,
+                })),
+              },
         users: db.users
           .filter((u) => user.role === "admin" || u.id === user.id)
           .map((u) => clean(u, user.role === "admin")),
@@ -970,6 +1372,92 @@ const handler = async (req, res) => {
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
         ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
       });
+    }
+    if (route === "/api/website-config" && req.method === "PATCH") {
+      if (user.role !== "admin") fail(403, "Administrator access required");
+      const { config: siteCfg } = ensureWebsiteConfig(db);
+      if (!Array.isArray(payload.websites) || !payload.websites.length)
+        fail(400, "At least one website is required");
+      if (payload.websites.length > 20)
+        fail(400, "Maximum 20 websites supported");
+      const nextSites = payload.websites.map((raw, idx) => {
+        if (!raw || typeof raw !== "object")
+          fail(400, "Invalid website entry");
+        const name = text(raw.name, 80);
+        if (!name) fail(400, "Website name is required");
+        const id =
+          text(raw.id, 60).replace(/[^a-zA-Z0-9_-]/g, "") ||
+          `site_${idx + 1}`;
+        const rawSvc = text(raw.defaultService || "", 40);
+        const svc = rawSvc
+          ? services.find((s) => s && s.toLowerCase() === rawSvc.toLowerCase()) ||
+            fail(400, "Default service must be Recruitment or BGV")
+          : "";
+        const ownerId = text(raw.defaultOwnerId || "", 80);
+        if (
+          ownerId &&
+          !db.users.some((u) => u.id === ownerId && u.active)
+        )
+          fail(400, "Choose an active default owner");
+        return {
+          id,
+          name,
+          domain: text(raw.domain || "", 140),
+          defaultService: svc,
+          defaultOwnerId: ownerId,
+          active: raw.active !== false,
+        };
+      });
+      siteCfg.websites = nextSites;
+      audit(
+        db,
+        user,
+        `Updated connected websites (${nextSites.map((s) => s.name).join(", ")})`,
+      );
+      await persist(db);
+      return reply(200, {
+        websiteConfig: {
+          webhookSecret:
+            process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+          websites: siteCfg.websites,
+        },
+      });
+    }
+    if (
+      route === "/api/website-config/rotate-secret" &&
+      req.method === "POST"
+    ) {
+      if (user.role !== "admin") fail(403, "Administrator access required");
+      const { config: siteCfg } = ensureWebsiteConfig(db);
+      siteCfg.webhookSecret = crypto.randomBytes(18).toString("base64url");
+      audit(db, user, "Rotated website webhook secret token");
+      await persist(db);
+      return reply(200, {
+        websiteConfig: {
+          webhookSecret:
+            process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+          websites: siteCfg.websites,
+        },
+      });
+    }
+    if (route === "/api/website-config/test" && req.method === "POST") {
+      if (user.role !== "admin") fail(403, "Administrator access required");
+      const { config: siteCfg } = ensureWebsiteConfig(db);
+      const siteId = text(payload.siteId || "", 80);
+      const website = matchWebsite(siteCfg, siteId);
+      const parsed = {
+        name: text(payload.name || "Test Website Lead", 140),
+        company: text(payload.company || "Sample Client Pvt Ltd", 140),
+        phone: text(payload.phone || "9876543210", 60),
+        email: "visitor@example.com",
+        service: website.defaultService || "Recruitment",
+        notes: `Test submission from ${website.name} webhook setup.`,
+        websiteHint: website.id,
+      };
+      const lead = createWebsiteLead(db, website, parsed, user.name);
+      await persist(db);
+      return reply(201, { ok: true, lead: leadForUser(lead, user) });
+    }
     if (route === "/api/field-config" && req.method === "PATCH") {
       const perms = permissionsFor(user);
       if (user.role !== "admin" && !perms.createLeads && !perms.editLeads)
