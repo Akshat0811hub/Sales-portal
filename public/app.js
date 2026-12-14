@@ -434,8 +434,10 @@ function showAlertBanner(item) {
   if (!banner || !state.user) return;
   const l = item.lead;
   const isWeb = item.kind === "website";
+  const claimBtnText =
+    isWeb && !l.ownerId && !isAdmin() ? "🔓 Claim & open" : "Open lead";
   banner.innerHTML = isWeb
-    ? `<div class="alert-banner-top"><div><div class="eyebrow">🌐 New website lead · ${esc(item.websiteName)}</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.phone || l.email || l.service || "Website form")} · ${esc(date(l.createdAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button></div>`
+    ? `<div class="alert-banner-top"><div><div class="eyebrow">🌐 New website lead · ${esc(item.websiteName)}</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.phone || l.email || l.service || "Website form")} · ${esc(date(l.createdAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">${claimBtnText}</button></div>`
     : `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
   banner.hidden = false;
   $("#alert-banner-close").onclick = () => {
@@ -538,8 +540,11 @@ function checkFollowUpAlerts(initialLoad = false) {
   const ack = readNotifSet("orbit_notif_ack");
   const fired = readNotifSet("orbit_notif_fired");
   let newlyFired = null;
+  let pendingPopup = null;
   for (const item of websiteAlerts) {
-    if (ack.has(item.key) || fired.has(item.key)) continue;
+    if (ack.has(item.key)) continue;
+    if (!item.lead.ownerId && !pendingPopup) pendingPopup = item;
+    if (fired.has(item.key)) continue;
     const isOldOnLoad = initialLoad && now - item.timeMs > 2 * 3600000;
     fired.add(item.key);
     if (!isOldOnLoad && !newlyFired) newlyFired = item;
@@ -579,6 +584,8 @@ function checkFollowUpAlerts(initialLoad = false) {
         };
       } catch {}
     }
+  } else if (pendingPopup) {
+    showAlertBanner(pendingPopup);
   }
 }
 function stopNotifTimers() {
@@ -952,7 +959,24 @@ function overview() {
     ? `<section class="panel sectiongap storage-panel"><div class="panelhead"><div><h2>Database storage</h2><span class="sub small">${esc(state.storage.limitLabel)}</span></div><div class="actions"><span class="pill storage-pill storage-${esc(storageInfo.status)}">${esc(storageInfo.statusLabel)} · ${esc(storageInfo.pctLabel)}</span><button type="button" data-action="storage">View details →</button></div></div><div class="panelbody">${storageInfo.hasLimit ? `<progress class="storage-progress storage-${esc(storageInfo.status)}" value="${storageInfo.barValue}" max="100" aria-label="Database storage used"></progress>` : ""}<div class="storage-stats-grid"><span><strong>${esc(formatBytes(storageInfo.used))}</strong><br><span class="sub small">Used</span></span>${storageInfo.hasLimit ? `<span><strong>${esc(formatBytes(state.storage.remainingBytes))}</strong><br><span class="sub small">Free remaining</span></span><span><strong>${esc(formatBytes(storageInfo.limit))}</strong><br><span class="sub small">Total limit</span></span>` : ""}<span><strong>${storageInfo.b.leadsCount ?? leads.length}</strong><br><span class="sub small">Leads stored (${esc(formatBytes(storageInfo.b.leadsBytes ?? 0))})</span></span></div></div></section>`
     : "";
 
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section><section class="stats">${statCards
+  const webLeads = leads
+    .filter(isWebsiteLead)
+    .sort((a, b) => {
+      if (!a.ownerId !== !b.ownerId) return a.ownerId ? 1 : -1;
+      return String(b.createdAt || "").localeCompare(a.createdAt || "");
+    });
+  const unclaimedWebCount = webLeads.filter((l) => !l.ownerId).length;
+  const homeWebSection = webLeads.length
+    ? `<section class="panel sectiongap home-web-panel"><div class="panelhead"><div><h2>🌐 Website leads ${unclaimedWebCount ? `<span class="pill claim-pill">🔓 ${unclaimedWebCount} unclaimed</span>` : ""}</h2><span class="sub small">New website form leads appear here automatically. ${admin ? "Unclaimed leads are visible to all recruiters until claimed." : "Click Claim & open to take ownership."}</span></div><button type="button" data-page="Website Leads" class="text-button small">View all (${webLeads.length}) ↗</button></div><div class="panelbody home-web-list">${webLeads
+        .slice(0, 6)
+        .map(
+          (l) =>
+            `<div class="home-web-row"><div class="home-web-main"><div class="home-web-title"><strong>${esc(leadTitle(l))}</strong><span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>${!l.ownerId ? '<span class="pill claim-pill">🔓 Unclaimed</span>' : `<span class="pill">${esc(owner(l.ownerId))}</span>`}</div><div class="sub small">${esc(l.company || l.phone || l.email || "Website form")}${l.phone && l.company ? " · " + esc(l.phone) : ""} · ${esc(date(l.createdAt))}</div></div><button type="button" class="mini-btn ${!l.ownerId && !admin ? "primary-mini" : ""}" data-lead="${l.id}">${!l.ownerId && !admin ? "🔓 Claim & open" : "Open lead"}</button></div>`,
+        )
+        .join("")}</div></section>`
+    : "";
+
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section>${homeWebSection}<section class="stats">${statCards
     .map(
       ([label, n, foot]) =>
         `<article class="stat"><div class="stat-label">${label}<span>↗</span></div><div class="stat-value">${n}</div><div class="stat-foot">${foot}</div></article>`,

@@ -1620,6 +1620,35 @@ button.pw-toggle:hover,
   color: #8a5600;
   border: 1px solid #f0d799;
 }
+.home-web-panel {
+  border-color: #c4dfd3;
+}
+.home-web-list {
+  display: grid;
+  gap: 10px;
+}
+.home-web-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafbf7;
+}
+.home-web-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.primary-mini {
+  background: #244f40;
+  color: #fff;
+  border-color: #244f40;
+}
 .sectiongap-bottom {
   margin-bottom: 18px;
 }

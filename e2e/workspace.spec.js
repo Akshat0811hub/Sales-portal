@@ -677,5 +677,12 @@ test("Website Leads page isolates Wix submissions by website and triggers notifi
   await page.locator('[data-website-chip="site_1"]').click();
   await expect(page.locator("#lead-table")).toContainText("Test Website Lead");
 
+  // Live alert banner popup & Home page (Overview) also show the website lead
+  await expect(page.locator("#alert-banner")).toBeVisible();
+  await expect(page.locator("#alert-banner")).toContainText("Site Alpha");
+  await page.locator('nav [data-page="Overview"]').click();
+  await expect(page.locator(".home-web-panel")).toContainText("Test Website Lead");
+  await expect(page.locator(".home-web-panel")).toContainText("Site Alpha");
+
   expect(errors).toEqual([]);
 });
