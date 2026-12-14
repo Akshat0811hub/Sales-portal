@@ -83,13 +83,19 @@ function runSql(target, sql, args = []) {
   }
   if (/^SELECT key, value FROM crm_meta WHERE key IN/i.test(s)) {
     const rows = [];
-    for (const key of ["version", "customFields"]) {
+    for (const key of [
+      "version",
+      "customFields",
+      "fieldConfig",
+      "wonConfig",
+      "wonCustomFields",
+    ]) {
       if (target.meta.has(key)) rows.push([key, target.meta.get(key)]);
     }
     return makeExecResult(["key", "value"], rows);
   }
-  if (/^INSERT OR REPLACE INTO crm_meta \(key, value\) VALUES \('customFields', \?\)/i.test(s)) {
-    target.meta.set("customFields", String(a[0]));
+  if (/^INSERT OR REPLACE INTO crm_meta \(key, value\) VALUES \(\?, \?\)/i.test(s)) {
+    target.meta.set(String(a[0]), String(a[1]));
     return makeExecResult([], [], 1);
   }
   if (/^SELECT value FROM crm_meta WHERE key = 'version'/i.test(s)) {

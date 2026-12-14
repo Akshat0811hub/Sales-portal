@@ -12,7 +12,7 @@ process.env.VERCEL = "0";
 process.env.APP_ORIGIN = "";
 process.env.COOKIE_SECURE = "false";
 process.env.CRM_LEGACY_DIR = path.join(process.env.CRM_DATA_DIR, "legacy");
-const { server, save, hash, read } = require("../server");
+const { server, handler, save, hash, read } = require("../server");
 save({
   users: [
     {
@@ -754,6 +754,26 @@ test("JSON types, content types, oversized bodies and malformed origins fail cle
     (await request("/workspace", "GET", undefined, cookie)).status,
     200,
   );
+  // Vercel-style req.body getter throwing on malformed JSON must return 400, not 500
+  let getterStatus = 0;
+  const fakeReq = {
+    url: "/api/login",
+    method: "POST",
+    headers: { host: "localhost", "content-type": "application/json" },
+    socket: { remoteAddress: "127.0.0.1" },
+  };
+  Object.defineProperty(fakeReq, "body", {
+    get() {
+      throw new Error("Invalid JSON");
+    },
+  });
+  await handler(fakeReq, {
+    writeHead(s) {
+      getterStatus = s;
+    },
+    end() {},
+  });
+  assert.equal(getterStatus, 400);
 });
 
 test("Vercel parsed JSON body is supported by the same handler", async () => {

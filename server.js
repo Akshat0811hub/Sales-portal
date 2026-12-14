@@ -154,12 +154,18 @@ function audit(db, user, action, leadId) {
   });
 }
 async function body(req, maxBytes = 262144) {
-  // Vercel may provide a parsed body; native Node supplies a readable stream.
-  if (req.body !== undefined) {
+  // Vercel may provide a parsed body getter that throws on invalid JSON.
+  let parsedBody;
+  try {
+    parsedBody = req.body;
+  } catch {
+    fail(400, "Invalid JSON");
+  }
+  if (parsedBody !== undefined) {
     const raw =
-      typeof req.body === "string" || Buffer.isBuffer(req.body)
-        ? req.body.toString()
-        : JSON.stringify(req.body);
+      typeof parsedBody === "string" || Buffer.isBuffer(parsedBody)
+        ? parsedBody.toString()
+        : JSON.stringify(parsedBody);
     if (Buffer.byteLength(raw) > maxBytes) fail(413, "Request too large");
     try {
       return JSON.parse(raw);
@@ -626,9 +632,14 @@ const handler = async (req, res) => {
         )
           fail(403, "Cross-origin request blocked");
       }
-      const hasBody =
-        req.body !== undefined ||
-        Number(req.headers["content-length"] || 0) > 0;
+      let hasBody = Number(req.headers["content-length"] || 0) > 0;
+      if (!hasBody) {
+        try {
+          hasBody = req.body !== undefined;
+        } catch {
+          fail(400, "Invalid JSON");
+        }
+      }
       if (
         (method !== "DELETE" || hasBody) &&
         !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")
@@ -638,13 +649,18 @@ const handler = async (req, res) => {
     const maxBodyBytes = /^\/api\/leads\/[^/]+\/won$/.test(route)
       ? 3145728
       : 262144;
-    const payload =
-      ["POST", "PATCH", "PUT"].includes(method) ||
-      (method === "DELETE" &&
-        (req.body !== undefined ||
-          Number(req.headers["content-length"] || 0) > 0))
-        ? await body(req, maxBodyBytes)
-        : {};
+    let needsBody = ["POST", "PATCH", "PUT"].includes(method);
+    if (!needsBody && method === "DELETE") {
+      needsBody = Number(req.headers["content-length"] || 0) > 0;
+      if (!needsBody) {
+        try {
+          needsBody = req.body !== undefined;
+        } catch {
+          fail(400, "Invalid JSON");
+        }
+      }
+    }
+    const payload = needsBody ? await body(req, maxBodyBytes) : {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload))
       fail(400, "Expected a JSON object");
     let db = await load();
@@ -665,16 +681,19 @@ const handler = async (req, res) => {
         fail(401, "Email or password is incorrect");
       await clearAccountThrottle(email);
       if (!decryptAdminPassword(user.adminPasswordEnc)) {
-        user.adminPasswordEnc = encryptAdminPassword(b.password);
         try {
+          user.adminPasswordEnc = encryptAdminPassword(b.password);
           await persist(db);
         } catch (err) {
-          if (err.status !== 409) throw err;
-          db = await load();
-          const fresh = db.users.find((u) => u.id === user.id && u.active);
-          if (fresh && !decryptAdminPassword(fresh.adminPasswordEnc)) {
-            fresh.adminPasswordEnc = encryptAdminPassword(b.password);
-            await persist(db);
+          if (err.status === 409) {
+            try {
+              db = await load();
+              const fresh = db.users.find((u) => u.id === user.id && u.active);
+              if (fresh && !decryptAdminPassword(fresh.adminPasswordEnc)) {
+                fresh.adminPasswordEnc = encryptAdminPassword(b.password);
+                await persist(db);
+              }
+            } catch {}
           }
         }
       }
