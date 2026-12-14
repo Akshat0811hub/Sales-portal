@@ -1773,4 +1773,55 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   const testRes = await request("/website-config/test", "POST", { siteId: "site_2" }, admin);
   assert.equal(testRes.status, 201);
   assert.equal(testRes.data.lead.websiteName, "Orbitouch Verify");
+
+  // First-to-claim pool: both recruiters see unclaimed website lead; once Recruiter 1 claims it, Recruiter 2 cannot see or claim it
+  const r1User = await request(
+    "/users",
+    "POST",
+    { name: "Recruiter One", email: "rec1@test.com", password: "test-password-123", role: "sales" },
+    admin,
+  );
+  const r2User = await request(
+    "/users",
+    "POST",
+    { name: "Recruiter Two", email: "rec2@test.com", password: "test-password-123", role: "sales" },
+    admin,
+  );
+  assert.equal(r1User.status, 201);
+  assert.equal(r2User.status, 201);
+  const rec1Cookie = (await request("/login", "POST", { email: "rec1@test.com", password: "test-password-123" })).cookie;
+  const rec2Cookie = (await request("/login", "POST", { email: "rec2@test.com", password: "test-password-123" })).cookie;
+
+  const wsR1Before = await request("/workspace", "GET", undefined, rec1Cookie);
+  const wsR2Before = await request("/workspace", "GET", undefined, rec2Cookie);
+  assert.ok(wsR1Before.data.leads.some((l) => l.id === hook1.data.id));
+  assert.ok(wsR2Before.data.leads.some((l) => l.id === hook1.data.id));
+
+  const claimR1 = await request(`/leads/${hook1.data.id}/claim`, "POST", {}, rec1Cookie);
+  assert.equal(claimR1.status, 200);
+  assert.equal(claimR1.data.lead.ownerId, wsR1Before.data.user.id);
+
+  // Recruiter 2 gets 409 on claim and no longer sees the lead in workspace
+  const claimR2 = await request(`/leads/${hook1.data.id}/claim`, "POST", {}, rec2Cookie);
+  assert.equal(claimR2.status, 409);
+  const wsR2After = await request("/workspace", "GET", undefined, rec2Cookie);
+  assert.equal(wsR2After.data.leads.some((l) => l.id === hook1.data.id), false);
+  const wsAdminAfter = await request("/workspace", "GET", undefined, admin);
+  assert.ok(wsAdminAfter.data.leads.some((l) => l.id === hook1.data.id));
+
+  // Bulk import historical website leads with original submission date & unclaimed pool
+  const histImport = await request(
+    "/leads/bulk",
+    "POST",
+    {
+      websiteId: "site_1",
+      unclaimed: true,
+      leads: [{ name: "Old Wix Lead", phone: "9812345670", createdAt: "2026-10-05T09:15:00.000Z" }],
+    },
+    admin,
+  );
+  assert.equal(histImport.status, 201);
+  assert.equal(histImport.data.leads[0].websiteName, "Orbitouch Hiring");
+  assert.equal(histImport.data.leads[0].ownerId, "");
+  assert.equal(histImport.data.leads[0].createdAt, "2026-10-05T09:15:00.000Z");
 });

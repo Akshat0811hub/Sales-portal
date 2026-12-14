@@ -465,13 +465,14 @@ function matchWebsite(cfg, hint, referer = "") {
   }
   return list[0] || DEFAULT_WEBSITES[0];
 }
+const isWebsiteLead = (l) =>
+  Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
 function createWebsiteLead(db, website, parsed, actorLabel = "Website Form") {
-  const activeAdmins = db.users.filter((u) => u.active && u.role === "admin");
-  const owner =
-    db.users.find((u) => u.active && u.id === website.defaultOwnerId) ||
-    activeAdmins[0] ||
-    db.users.find((u) => u.active);
-  if (!owner) fail(500, "No active user available to receive website leads");
+  const explicitOwner = website.defaultOwnerId
+    ? db.users.find((u) => u.active && u.id === website.defaultOwnerId)
+    : null;
+  if (!db.users.some((u) => u.active))
+    fail(500, "No active user available to receive website leads");
   const service = parsed.service || website.defaultService || "Recruitment";
   const now = stamp();
   const lead = {
@@ -487,7 +488,8 @@ function createWebsiteLead(db, website, parsed, actorLabel = "Website Form") {
     websiteName: website.name,
     priority: "High",
     stage: "New",
-    ownerId: owner.id,
+    ownerId: explicitOwner ? explicitOwner.id : "",
+    claimedAt: explicitOwner ? now : "",
     followUpAt: "",
     expectedCloseAt: "",
     tags: "Website",
@@ -802,6 +804,7 @@ function leadFields(input, existing, db, user) {
   if (user.role !== "admin" && out.ownerId !== user.id)
     fail(403, "Only administrators can reassign leads");
   if (
+    (out.ownerId || !isWebsiteLead(out)) &&
     !db.users.some(
       (u) =>
         u.id === out.ownerId &&
@@ -841,6 +844,7 @@ const apiRoutes = [
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
+  [/^\/api\/leads\/[^/]+\/claim$/, ["POST"]],
   [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
   [/^\/api\/webhooks\/website$/, ["POST"]],
@@ -1367,7 +1371,12 @@ const handler = async (req, res) => {
           .filter((u) => user.role === "admin" || u.id === user.id)
           .map((u) => clean(u, user.role === "admin")),
         leads: db.leads
-          .filter((l) => user.role === "admin" || l.ownerId === user.id)
+          .filter(
+            (l) =>
+              user.role === "admin" ||
+              l.ownerId === user.id ||
+              (!l.ownerId && isWebsiteLead(l)),
+          )
           .map((l) => leadForUser(l, user)),
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
         ...(user.role === "admin" ? { storage: storageStats(db) } : {}),
@@ -1850,6 +1859,9 @@ const handler = async (req, res) => {
       const seenPhones = new Set(
         db.leads.map((l) => normPhone(l.phone)).filter(Boolean),
       );
+      const { config: siteCfg } = ensureWebsiteConfig(db);
+      const defaultSiteHint = text(b.websiteId || b.websiteName || "", 80);
+      const defaultUnclaimed = Boolean(b.unclaimed);
       const created = [];
       let skipped = 0;
       let cursorTime = stamp();
@@ -1866,8 +1878,19 @@ const handler = async (req, res) => {
           skipped++;
           continue;
         }
+        const siteHint = text(
+          item.websiteId || item.websiteName || defaultSiteHint,
+          80,
+        );
+        const siteMatch = siteHint ? matchWebsite(siteCfg, siteHint) : null;
+        const leadInput = { ...item };
+        if (siteMatch) {
+          leadInput.source = "Website";
+          if (!leadInput.service && siteMatch.defaultService)
+            leadInput.service = siteMatch.defaultService;
+        }
         const lead = leadFields(
-          item,
+          leadInput,
           {
             id: crypto.randomUUID(),
             name: "",
@@ -1875,7 +1898,12 @@ const handler = async (req, res) => {
             stage: "New",
             priority: "Medium",
             value: 0,
-            ownerId: user.id,
+            ownerId:
+              siteMatch && (defaultUnclaimed || !siteMatch.defaultOwnerId)
+                ? ""
+                : siteMatch?.defaultOwnerId || user.id,
+            websiteId: siteMatch ? siteMatch.id : "",
+            websiteName: siteMatch ? siteMatch.name : "",
             createdAt: cursorTime,
             activities: [],
             archived: false,
@@ -1945,6 +1973,37 @@ const handler = async (req, res) => {
         index = db.leads.findIndex((l) => l.id === id);
       let lead = db.leads[index];
       if (!lead) fail(404, "Lead not found");
+      if (route.endsWith("/claim") && req.method === "POST") {
+        if (!isWebsiteLead(lead))
+          fail(400, "Only website leads can be claimed");
+        if (lead.ownerId) {
+          if (lead.ownerId === user.id)
+            return reply(200, {
+              ok: true,
+              alreadyYours: true,
+              lead: leadForUser(lead, user),
+            });
+          const ownerUser = db.users.find((u) => u.id === lead.ownerId);
+          fail(
+            409,
+            "Already claimed by " + (ownerUser ? ownerUser.name : "another recruiter"),
+          );
+        }
+        const claimTime = stamp(lead.updatedAt);
+        lead.ownerId = user.id;
+        lead.claimedAt = claimTime;
+        lead.updatedAt = claimTime;
+        lead.activities.unshift({
+          id: crypto.randomUUID(),
+          type: "note",
+          text: `Claimed website lead (${lead.websiteName || "Website"})`,
+          by: user.name,
+          at: claimTime,
+        });
+        audit(db, user, "Claimed website lead: " + (lead.name || "lead"), lead.id);
+        await persist(db);
+        return reply(200, { ok: true, lead: leadForUser(lead, user) });
+      }
       if (user.role !== "admin" && lead.ownerId !== user.id)
         fail(403, "This lead belongs to another owner");
       if (route.endsWith("/won") && req.method === "PATCH") {

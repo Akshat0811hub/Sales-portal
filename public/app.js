@@ -237,7 +237,22 @@ const initials = (n) =>
       .toUpperCase(),
   );
 const owner = (id) =>
-  state.users.find((u) => u.id === id)?.name || "Unassigned";
+  id ? state.users.find((u) => u.id === id)?.name || "Unassigned" : "Unclaimed (Pool)";
+async function claimAndOpenLead(id) {
+  const l = state.leads.find((x) => x.id === id);
+  if (l && !l.ownerId && isWebsiteLead(l) && !isAdmin()) {
+    try {
+      await api("/leads/" + id + "/claim", "POST", {});
+      await refresh();
+      toast("Lead claimed & assigned to you");
+    } catch (err) {
+      toast(err.message);
+      await refresh();
+      return;
+    }
+  }
+  openLead(id);
+}
 const active = () => state.leads.filter((l) => !l.archived);
 const overdue = (l) => l.followUpAt && new Date(l.followUpAt) < new Date();
 const isDueToday = (l) => {
@@ -435,7 +450,7 @@ function showAlertBanner(item) {
     ack.add(item.key);
     writeNotifSet("orbit_notif_ack", ack);
     hideAlertBanner();
-    openLead(l.id);
+    claimAndOpenLead(l.id);
     updateNotifUI();
   };
   $("#alert-banner-done")?.addEventListener("click", async (ev) => {
@@ -559,7 +574,7 @@ function checkFollowUpAlerts(initialLoad = false) {
         );
         n.onclick = () => {
           window.focus();
-          openLead(newlyFired.leadId);
+          claimAndOpenLead(newlyFired.leadId);
           n.close();
         };
       } catch {}
@@ -840,7 +855,7 @@ function render() {
   const storagePill = storageInfo
     ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
     : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
 }
@@ -1052,7 +1067,7 @@ function wixSetupHtml() {
   return `<section class="panel wix-setup-panel sectiongap-bottom"><div class="panelhead"><div><h2>Connect your 2 Wix websites</h2><span class="sub small">Each website gets its own Webhook URL so every form submission lands here with the exact website tag &amp; live notification.</span></div>${secret ? `<button type="button" class="mini-btn" data-action="rotate-webhook-secret" title="Generate a new webhook secret">↻ Rotate token</button>` : ""}</div><div class="panelbody"><form id="website-config-form"><div id="wix-sites-list" class="wix-sites-list">${sites
     .map((w, idx) => {
       const hookUrl = `${baseUrl}?site=${encodeURIComponent(w.id)}&token=${encodeURIComponent(secret)}`;
-      return `<div class="wix-site-card" data-wix-row="${idx}"><div class="wix-site-fields"><label class="field">Website name *<input name="name_${idx}" required value="${esc(w.name)}" placeholder="e.g. Orbitouch Recruitment"></label><label class="field">Domain (optional)<input name="domain_${idx}" value="${esc(w.domain || "")}" placeholder="e.g. orbitouch.in"></label><label class="field">Default service<select name="service_${idx}"><option value="">Auto / None</option>${options(["Recruitment", "BGV"], w.defaultService || "")}</select></label><label class="field">Assign to<select name="owner_${idx}"><option value="">Primary Admin</option>${activeUsers.map((u) => `<option value="${u.id}" ${w.defaultOwnerId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label></div><input type="hidden" name="id_${idx}" value="${esc(w.id)}"><div class="wix-hook-row"><code class="wix-hook-url" title="${esc(hookUrl)}">${esc(hookUrl)}</code><div class="actions"><button type="button" class="mini-btn" data-copy-hook="${esc(hookUrl)}">📋 Copy URL</button><button type="button" class="mini-btn" data-test-website="${esc(w.id)}">⚡ Test lead</button>${sites.length > 1 ? `<button type="button" class="mini-btn danger-btn" data-remove-wix="${idx}">✕</button>` : ""}</div></div></div>`;
+      return `<div class="wix-site-card" data-wix-row="${idx}"><div class="wix-site-fields"><label class="field">Website name *<input name="name_${idx}" required value="${esc(w.name)}" placeholder="e.g. Orbitouch Recruitment"></label><label class="field">Domain (optional)<input name="domain_${idx}" value="${esc(w.domain || "")}" placeholder="e.g. orbitouch.in"></label><label class="field">Default service<select name="service_${idx}"><option value="">Auto / None</option>${options(["Recruitment", "BGV"], w.defaultService || "")}</select></label><label class="field">Assign to<select name="owner_${idx}"><option value="">All team (First-to-claim pool)</option>${activeUsers.map((u) => `<option value="${u.id}" ${w.defaultOwnerId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label></div><input type="hidden" name="id_${idx}" value="${esc(w.id)}"><div class="wix-hook-row"><code class="wix-hook-url" title="${esc(hookUrl)}">${esc(hookUrl)}</code><div class="actions"><button type="button" class="mini-btn" data-copy-hook="${esc(hookUrl)}">📋 Copy URL</button><button type="button" class="mini-btn" data-test-website="${esc(w.id)}">⚡ Test lead</button>${sites.length > 1 ? `<button type="button" class="mini-btn danger-btn" data-remove-wix="${idx}">✕</button>` : ""}</div></div></div>`;
     })
     .join("")}</div><div class="wix-setup-actions"><button type="button" class="mini-btn" data-action="add-website-row">＋ Add another website</button><button class="primary">Save website settings</button></div><p class="error" id="wix-config-error" role="alert"></p></form><div class="wix-guide"><strong>Wix par kya karna hai (2 minutes setup):</strong><ol><li>Apne Wix Dashboard mein jaayein → <strong>Automations</strong> → <strong>+ New Automation</strong> → <strong>Start from Scratch</strong>.</li><li><strong>Trigger</strong> select karein: <strong>Wix Forms → A form is submitted</strong> (All forms ya specific contact form).</li><li><strong>Action</strong> select karein: <strong>Send webhook</strong> (ya <em>Send via webhook</em>), aur upar se uss website ka <strong>Webhook URL copy</strong> karke <strong>Target URL</strong> mein paste karein.</li><li><strong>Activate</strong> kar dein — ab jab bhi koi form bharega, lead turant yahan aa jayegi aur bell notification bajegi. Dono Wix websites par apna-apna URL lagayein.</li></ol></div></div></section>`;
 }
@@ -1121,7 +1136,10 @@ function table(leads, compact = false) {
         l.websiteName || l.source === "Website"
           ? `<span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${esc(owner(l.ownerId))}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
+      const ownerCell = l.ownerId
+        ? esc(owner(l.ownerId))
+        : '<span class="pill claim-pill">🔓 Unclaimed</span>';
+      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${!l.ownerId && !admin && isWebsiteLead(l) ? "Claim & open" : can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -1211,7 +1229,7 @@ function bind() {
           writeNotifSet("orbit_notif_ack", ack);
           updateNotifUI();
         }
-        openLead(el.dataset.lead);
+        await claimAndOpenLead(el.dataset.lead);
       } else if (el.dataset.leadPage) {
         leadPage = Math.max(1, Number(el.dataset.leadPage) || 1);
         refreshLeadList();
@@ -2351,8 +2369,13 @@ function parseCsvText(raw) {
 function openImportCsv() {
   if (!can("createLeads")) return toast("Lead creation is disabled");
   const admin = isAdmin();
+  const sites = Array.isArray(state.websiteConfig?.websites)
+    ? state.websiteConfig.websites
+    : [];
+  const defaultSiteId =
+    page === "Website Leads" ? websiteFilter || sites[0]?.id || "" : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">BULK IMPORT</div><h2>Import leads from CSV</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Upload a CSV file with headers such as <code>Contact Person</code>, <code>Company</code>, <code>Service</code> (<code>Recruitment</code>/<code>BGV</code>), <code>Email</code>, <code>Phone</code>, <code>Stage</code>${admin ? ", <code>Value</code>" : ""}, <code>Priority</code>, <code>Source</code>, <code>Tags</code>, <code>Notes</code>.</p><form id="csv-form"><div class="formgrid"><label class="field wide">Choose CSV file<input type="file" id="csv-file" accept=".csv,text/csv"></label><label class="field wide">Or paste CSV data<textarea id="csv-text" name="csv" placeholder="Name,Company,Service,Phone,Email,Source&#10;Aarav Mehta,Acme Pvt Ltd,Recruitment,9876543210,aarav@acme.in,Website"></textarea></label></div><label class="permission-row"><input type="checkbox" name="skipDuplicates" checked> Skip rows matching an existing email or phone number</label><div id="csv-preview" class="sub small sectiongap"></div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="primary">Import leads →</button></div></form></div>`,
+    `<div class="modalhead"><div><div class="eyebrow">BULK IMPORT</div><h2>Import leads from CSV</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub">Upload a CSV file (including Wix Form Submissions CSV exports) with columns like <code>Name</code> / <code>First Name</code>, <code>Company</code>, <code>Service</code>, <code>Email</code>, <code>Phone</code>, <code>Submission Time</code> / <code>Created At</code>, <code>Message</code> / <code>Notes</code>.</p><form id="csv-form"><div class="formgrid"><label class="field">Website source (optional)<select id="csv-website" name="websiteId"><option value="">None (standard CSV)</option>${sites.map((s) => `<option value="${esc(s.id)}" ${defaultSiteId === s.id ? "selected" : ""}>🌐 ${esc(s.name)}</option>`).join("")}</select></label><label class="field wide">Choose CSV file<input type="file" id="csv-file" accept=".csv,text/csv"></label><label class="field wide">Or paste CSV data<textarea id="csv-text" name="csv" placeholder="Name,Company,Service,Phone,Email,Submission Time&#10;Aarav Mehta,Acme Pvt Ltd,Recruitment,9876543210,aarav@acme.in,2026-11-20 14:30"></textarea></label></div><label class="permission-row"><input type="checkbox" name="skipDuplicates" checked> Skip rows matching an existing email or phone number</label><label class="permission-row"><input type="checkbox" name="unclaimed" ${page === "Website Leads" ? "checked" : ""}> Put website leads in First-to-claim pool (visible to all recruiters until claimed)</label><div id="csv-preview" class="sub small sectiongap"></div><p class="error" id="form-error" role="alert"></p><div class="modalfoot"><span></span><button class="primary">Import leads →</button></div></form></div>`,
   );
   let parsedLeads = [];
   const updatePreview = () => {
@@ -2370,18 +2393,20 @@ function openImportCsv() {
     );
     const mapCol = (keys) => headers.findIndex((h) => keys.includes(h));
     const idx = {
-      name: mapCol(["name", "contactperson", "leadname", "candidatename", "clientname", "fullname"]),
-      company: mapCol(["company", "organization", "org", "business"]),
+      name: mapCol(["name", "contactperson", "leadname", "candidatename", "clientname", "fullname", "yourname", "contactname"]),
+      firstName: mapCol(["firstname", "fname"]),
+      lastName: mapCol(["lastname", "lname"]),
+      company: mapCol(["company", "companyname", "organization", "org", "business", "businessname"]),
       service: mapCol(["service", "servicetype"]),
       email: mapCol(["email", "workemail", "emailaddress"]),
-      phone: mapCol(["phone", "mobile", "phonenumber", "contact"]),
+      phone: mapCol(["phone", "mobile", "phonenumber", "mobilenumber", "contact", "tel", "whatsapp"]),
       value: mapCol(["value", "dealvalue", "valueinr", "amount"]),
       stage: mapCol(["stage", "status"]),
       priority: mapCol(["priority"]),
       source: mapCol(["source", "channel", "leadsource"]),
       tags: mapCol(["tags", "tag"]),
-      notes: mapCol(["notes", "note", "remarks"]),
-      createdAt: mapCol(["createdat", "leadcreated", "created"]),
+      notes: mapCol(["notes", "note", "remarks", "message", "letusknowmore", "comments", "inquiry", "enquiry", "details"]),
+      createdAt: mapCol(["createdat", "leadcreated", "created", "submissiontime", "submittedat", "createddate", "date", "timestamp"]),
     };
     const cfDefs = (state.customFields || []).map((cf) => ({
       cf,
@@ -2396,8 +2421,12 @@ function openImportCsv() {
       .slice(1)
       .map((r) => {
         const get = (i) => (i >= 0 ? String(r[i] ?? "").trim() : "");
+        const fullName =
+          get(idx.name) ||
+          [get(idx.firstName), get(idx.lastName)].filter(Boolean).join(" ").trim() ||
+          get(0);
         const item = {
-          name: get(idx.name >= 0 ? idx.name : 0),
+          name: fullName,
           company: get(idx.company),
           email: get(idx.email),
           phone: get(idx.phone),
@@ -2450,12 +2479,18 @@ function openImportCsv() {
     try {
       const skipDuplicates =
         e.target.querySelector('[name="skipDuplicates"]').checked;
+      const websiteId = $("#csv-website")?.value || "";
+      const unclaimed = Boolean(
+        websiteId && e.target.querySelector('[name="unclaimed"]')?.checked,
+      );
       let totalCreated = 0,
         totalSkipped = 0;
       for (let i = 0; i < parsedLeads.length; i += 200) {
         const res = await api("/leads/bulk", "POST", {
           leads: parsedLeads.slice(i, i + 200),
           skipDuplicates,
+          websiteId,
+          unclaimed,
         });
         totalCreated += res.created || 0;
         totalSkipped += res.skipped || 0;
