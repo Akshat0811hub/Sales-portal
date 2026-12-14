@@ -2422,15 +2422,30 @@ function openImportCsv() {
       lastName: mapCol(["lastname", "lname"]),
       company: mapCol(["company", "companyname", "organization", "org", "business", "businessname"]),
       service: mapCol(["service", "servicetype"]),
-      email: mapCol(["email", "workemail", "emailaddress"]),
-      phone: mapCol(["phone", "mobile", "phonenumber", "mobilenumber", "contact", "tel", "whatsapp"]),
+      email: mapCol(["email", "email1", "workemail", "emailaddress"]),
+      email2: mapCol(["email2", "secondaryemail"]),
+      phone: mapCol(["phone", "phone1", "mobile", "phonenumber", "mobilenumber", "contact", "tel", "whatsapp"]),
+      phone2: mapCol(["phone2", "secondaryphone"]),
       value: mapCol(["value", "dealvalue", "valueinr", "amount"]),
       stage: mapCol(["stage", "status"]),
       priority: mapCol(["priority"]),
       source: mapCol(["source", "channel", "leadsource"]),
-      tags: mapCol(["tags", "tag"]),
+      tags: mapCol(["tags", "tag", "labels", "label"]),
       notes: mapCol(["notes", "note", "remarks", "message", "letusknowmore", "comments", "inquiry", "enquiry", "details"]),
-      createdAt: mapCol(["createdat", "leadcreated", "created", "submissiontime", "submittedat", "createddate", "date", "timestamp"]),
+      lastActivity: mapCol(["lastactivity"]),
+      createdAt: mapCol(["createdat", "createdatutc0", "createdatutc", "leadcreated", "created", "submissiontime", "submittedat", "createddate", "date", "timestamp"]),
+    };
+    const isUtcCol = idx.createdAt >= 0 && headers[idx.createdAt].includes("utc");
+    const cleanPhone = (v) => String(v || "").replace(/^'+/, "").trim();
+    const parseCsvDate = (rawVal) => {
+      const s = String(rawVal || "").trim();
+      if (!s) return "";
+      if (isUtcCol && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(s)) {
+        const iso = s.replace(/\s+/, "T") + (s.length === 16 ? ":00Z" : "Z");
+        if (Number.isFinite(Date.parse(iso))) return new Date(iso).toISOString();
+      }
+      if (Number.isFinite(Date.parse(s))) return new Date(s).toISOString();
+      return "";
     };
     const cfDefs = (state.customFields || []).map((cf) => ({
       cf,
@@ -2449,18 +2464,20 @@ function openImportCsv() {
           get(idx.name) ||
           [get(idx.firstName), get(idx.lastName)].filter(Boolean).join(" ").trim() ||
           get(0);
+        const notesVal =
+          get(idx.notes) ||
+          [get(idx.lastActivity), get(idx.source)].filter(Boolean).join(" · ");
         const item = {
           name: fullName,
           company: get(idx.company),
-          email: get(idx.email),
-          phone: get(idx.phone),
+          email: get(idx.email) || get(idx.email2),
+          phone: cleanPhone(get(idx.phone) || get(idx.phone2)),
           source: get(idx.source) || "CSV Import",
           tags: get(idx.tags),
-          notes: get(idx.notes),
+          notes: notesVal,
         };
-        const createdRaw = get(idx.createdAt);
-        if (createdRaw && Number.isFinite(Date.parse(createdRaw)))
-          item.createdAt = new Date(createdRaw).toISOString();
+        const isoCreated = parseCsvDate(get(idx.createdAt));
+        if (isoCreated) item.createdAt = isoCreated;
         const customFields = {};
         for (const { cf, col } of cfDefs) {
           const val = get(col);
