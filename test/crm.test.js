@@ -1736,12 +1736,22 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   assert.equal(hook1.data.websiteName, "Orbitouch Hiring");
   assert.equal(hook1.data.name, "Riya Sharma");
 
-  // Domain-matched payload for site_2
+  // Personal/free email or missing email is automatically rejected when businessEmailOnly is active
+  const personalHook = await request(
+    `/webhooks/website?site=site_1&token=${encodeURIComponent(secret)}`,
+    "POST",
+    { fullName: "Personal User", email: "someone@gmail.com", phone: "9811100000" },
+  );
+  assert.equal(personalHook.status, 200);
+  assert.equal(personalHook.data.ignored, true);
+
+  // Domain-matched payload for site_2 with business email
   const hook2 = await request(
     `/webhooks/website?token=${encodeURIComponent(secret)}`,
     "POST",
     {
       fullName: "Karan Verma",
+      email: "karan@acmecorp.in",
       phone: "9900112233",
       siteUrl: "https://www.orbitouchverify.in/contact",
       message: "Need BGV for 40 employees",
@@ -1809,18 +1819,23 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   const wsAdminAfter = await request("/workspace", "GET", undefined, admin);
   assert.ok(wsAdminAfter.data.leads.some((l) => l.id === hook1.data.id));
 
-  // Bulk import historical website leads with original submission date & unclaimed pool
+  // Bulk import historical website leads with original submission date & unclaimed pool (rejects personal emails)
   const histImport = await request(
     "/leads/bulk",
     "POST",
     {
       websiteId: "site_1",
       unclaimed: true,
-      leads: [{ name: "Old Wix Lead", phone: "9812345670", createdAt: "2026-10-05T09:15:00.000Z" }],
+      leads: [
+        { name: "Old Wix Lead", email: "hr@oldclient.in", phone: "9812345670", createdAt: "2026-10-05T09:15:00.000Z" },
+        { name: "Personal Wix Lead", email: "personal@gmail.com", phone: "9812345671", createdAt: "2026-10-05T09:16:00.000Z" },
+      ],
     },
     admin,
   );
   assert.equal(histImport.status, 201);
+  assert.equal(histImport.data.created, 1);
+  assert.equal(histImport.data.skippedPersonal, 1);
   assert.equal(histImport.data.leads[0].websiteName, "Orbitouch Hiring");
   assert.equal(histImport.data.leads[0].ownerId, "");
   assert.equal(histImport.data.leads[0].createdAt, "2026-10-05T09:15:00.000Z");

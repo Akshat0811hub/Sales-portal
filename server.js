@@ -216,10 +216,31 @@ const DEFAULT_WEBSITES = [
     active: true,
   },
 ];
+const FREE_PERSONAL_EMAIL_DOMAINS = new Set([
+  "gmail.com", "gmail.co.in", "gmail.con", "gmil.com", "gamil.com",
+  "gmai.com", "gmial.com", "gmal.com", "hmail.com", "googlemail.com",
+  "yahoo.com", "yahoo.co.in", "yahoo.in", "ymail.com", "rocketmail.com",
+  "rediffmail.com", "rediff.com", "hotmail.com", "hotmail.co.in",
+  "outlook.com", "live.com", "live.in", "msn.com", "icloud.com",
+  "me.com", "mac.com", "protonmail.com", "proton.me", "aol.com",
+  "zohomail.in", "zohomail.com", "mail.com", "gmx.com",
+  "orbitouch-hr.com", "orbitverify.com", "wix.com", "as.as", "test.com", "example.com",
+]);
+function isBusinessWebsiteEmail(email) {
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return false;
+  const dom = email.split("@")[1].toLowerCase().trim();
+  if (FREE_PERSONAL_EMAIL_DOMAINS.has(dom)) return false;
+  if (/^(gmail|gmai|gmil|gamil|gmial|yahoo|hotmail|outlook|rediff)/.test(dom)) return false;
+  return true;
+}
 function ensureWebsiteConfig(db) {
   let changed = false;
   if (!db.websiteConfig || typeof db.websiteConfig !== "object") {
     db.websiteConfig = {};
+    changed = true;
+  }
+  if (typeof db.websiteConfig.businessEmailOnly !== "boolean") {
+    db.websiteConfig.businessEmailOnly = true;
     changed = true;
   }
   if (
@@ -1029,6 +1050,13 @@ const handler = async (req, res) => {
       if (!providedSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b))
         fail(401, "Invalid website webhook token");
       const parsed = parseWebsiteLeadPayload(payload);
+      if (siteCfg.businessEmailOnly !== false && !isBusinessWebsiteEmail(parsed.email)) {
+        return reply(200, {
+          ok: true,
+          ignored: true,
+          reason: "Personal or missing email domain rejected",
+        });
+      }
       const siteHint = text(
         u.searchParams.get("site") ||
           u.searchParams.get("website") ||
@@ -1357,9 +1385,11 @@ const handler = async (req, res) => {
             ? {
                 webhookSecret:
                   process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+                businessEmailOnly: siteCfg.businessEmailOnly !== false,
                 websites: siteCfg.websites,
               }
             : {
+                businessEmailOnly: siteCfg.businessEmailOnly !== false,
                 websites: siteCfg.websites.map((w) => ({
                   id: w.id,
                   name: w.name,
@@ -1418,6 +1448,11 @@ const handler = async (req, res) => {
         };
       });
       siteCfg.websites = nextSites;
+      if (payload.businessEmailOnly !== undefined) {
+        if (typeof payload.businessEmailOnly !== "boolean")
+          fail(400, "businessEmailOnly must be a boolean");
+        siteCfg.businessEmailOnly = payload.businessEmailOnly;
+      }
       audit(
         db,
         user,
@@ -1428,6 +1463,7 @@ const handler = async (req, res) => {
         websiteConfig: {
           webhookSecret:
             process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+          businessEmailOnly: siteCfg.businessEmailOnly !== false,
           websites: siteCfg.websites,
         },
       });
@@ -1445,6 +1481,7 @@ const handler = async (req, res) => {
         websiteConfig: {
           webhookSecret:
             process.env.WEBSITE_WEBHOOK_SECRET || siteCfg.webhookSecret,
+          businessEmailOnly: siteCfg.businessEmailOnly !== false,
           websites: siteCfg.websites,
         },
       });
@@ -1458,7 +1495,7 @@ const handler = async (req, res) => {
         name: text(payload.name || "Test Website Lead", 140),
         company: text(payload.company || "Sample Client Pvt Ltd", 140),
         phone: text(payload.phone || "9876543210", 60),
-        email: "visitor@example.com",
+        email: "hr@sampleclient.in",
         service: website.defaultService || "Recruitment",
         notes: `Test submission from ${website.name} webhook setup.`,
         websiteHint: website.id,
@@ -1864,12 +1901,26 @@ const handler = async (req, res) => {
       const defaultUnclaimed = Boolean(b.unclaimed);
       const created = [];
       let skipped = 0;
+      let skippedPersonal = 0;
       let cursorTime = stamp();
       for (const item of b.leads) {
         if (!item || typeof item !== "object" || Array.isArray(item))
           fail(400, "Each imported lead must be an object");
         const candidateEmail = text(item.email).toLowerCase();
         const candidatePhone = normPhone(item.phone);
+        const siteHint = text(
+          item.websiteId || item.websiteName || defaultSiteHint,
+          80,
+        );
+        const siteMatch = siteHint ? matchWebsite(siteCfg, siteHint) : null;
+        if (
+          siteMatch &&
+          siteCfg.businessEmailOnly !== false &&
+          !isBusinessWebsiteEmail(candidateEmail)
+        ) {
+          skippedPersonal++;
+          continue;
+        }
         if (
           skipDuplicates &&
           ((candidateEmail && seenEmails.has(candidateEmail)) ||
@@ -1878,11 +1929,6 @@ const handler = async (req, res) => {
           skipped++;
           continue;
         }
-        const siteHint = text(
-          item.websiteId || item.websiteName || defaultSiteHint,
-          80,
-        );
-        const siteMatch = siteHint ? matchWebsite(siteCfg, siteHint) : null;
         const leadInput = { ...item };
         if (siteMatch) {
           leadInput.source = "Website";
@@ -1931,6 +1977,7 @@ const handler = async (req, res) => {
       return reply(201, {
         created: created.length,
         skipped,
+        skippedPersonal,
         leads: created.map((l) => leadForUser(l, user)),
       });
     }

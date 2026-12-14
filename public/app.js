@@ -1093,7 +1093,7 @@ function wixSetupHtml() {
       const hookUrl = `${baseUrl}?site=${encodeURIComponent(w.id)}&token=${encodeURIComponent(secret)}`;
       return `<div class="wix-site-card" data-wix-row="${idx}"><div class="wix-site-fields"><label class="field">Website name *<input name="name_${idx}" required value="${esc(w.name)}" placeholder="e.g. Orbitouch Recruitment"></label><label class="field">Domain (optional)<input name="domain_${idx}" value="${esc(w.domain || "")}" placeholder="e.g. orbitouch.in"></label><label class="field">Default service<select name="service_${idx}"><option value="">Auto / None</option>${options(["Recruitment", "BGV"], w.defaultService || "")}</select></label><label class="field">Assign to<select name="owner_${idx}"><option value="">All team (First-to-claim pool)</option>${activeUsers.map((u) => `<option value="${u.id}" ${w.defaultOwnerId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label></div><input type="hidden" name="id_${idx}" value="${esc(w.id)}"><div class="wix-hook-row"><code class="wix-hook-url" title="${esc(hookUrl)}">${esc(hookUrl)}</code><div class="actions"><button type="button" class="mini-btn" data-copy-hook="${esc(hookUrl)}">📋 Copy URL</button><button type="button" class="mini-btn" data-test-website="${esc(w.id)}">⚡ Test lead</button>${sites.length > 1 ? `<button type="button" class="mini-btn danger-btn" data-remove-wix="${idx}">✕</button>` : ""}</div></div></div>`;
     })
-    .join("")}</div><div class="wix-setup-actions"><button type="button" class="mini-btn" data-action="add-website-row">＋ Add another website</button><button class="primary">Save website settings</button></div><p class="error" id="wix-config-error" role="alert"></p></form><div class="wix-guide"><strong>Wix par kya karna hai (2 minutes setup):</strong><ol><li>Apne Wix Dashboard mein jaayein → <strong>Automations</strong> → <strong>+ New Automation</strong> → <strong>Start from Scratch</strong>.</li><li><strong>Trigger</strong> select karein: <strong>Wix Forms → A form is submitted</strong> (All forms ya specific contact form).</li><li><strong>Action</strong> select karein: <strong>Send webhook</strong> (ya <em>Send via webhook</em>), aur upar se uss website ka <strong>Webhook URL copy</strong> karke <strong>Target URL</strong> mein paste karein.</li><li><strong>Activate</strong> kar dein — ab jab bhi koi form bharega, lead turant yahan aa jayegi aur bell notification bajegi. Dono Wix websites par apna-apna URL lagayein.</li></ol></div></div></section>`;
+    .join("")}</div><label class="permission-row sectiongap"><input type="checkbox" name="businessEmailOnly" ${cfg.businessEmailOnly !== false ? "checked" : ""}> Only accept business-domain emails from websites (auto-reject Gmail / Yahoo / Hotmail / personal emails)</label><div class="wix-setup-actions"><button type="button" class="mini-btn" data-action="add-website-row">＋ Add another website</button><button class="primary">Save website settings</button></div><p class="error" id="wix-config-error" role="alert"></p></form><div class="wix-guide"><strong>Wix par kya karna hai (2 minutes setup):</strong><ol><li>Apne Wix Dashboard mein jaayein → <strong>Automations</strong> → <strong>+ New Automation</strong> → <strong>Start from Scratch</strong>.</li><li><strong>Trigger</strong> select karein: <strong>Wix Forms → A form is submitted</strong> (All forms ya specific contact form).</li><li><strong>Action</strong> select karein: <strong>Send webhook</strong> (ya <em>Send via webhook</em>), aur upar se uss website ka <strong>Webhook URL copy</strong> karke <strong>Target URL</strong> mein paste karein.</li><li><strong>Activate</strong> kar dein — ab jab bhi koi form bharega, lead turant yahan aa jayegi aur bell notification bajegi. Dono Wix websites par apna-apna URL lagayein.</li></ol></div></div></section>`;
 }
 function websiteLeadsView() {
   const admin = isAdmin();
@@ -1467,9 +1467,12 @@ function bind() {
         active: true,
       };
     });
+    const businessEmailOnly = Boolean(
+      e.target.querySelector('[name="businessEmailOnly"]')?.checked,
+    );
     btn.disabled = true;
     try {
-      await api("/website-config", "PATCH", { websites });
+      await api("/website-config", "PATCH", { websites, businessEmailOnly });
       await refresh();
       toast("Website settings saved");
     } catch (err) {
@@ -2525,7 +2528,8 @@ function openImportCsv() {
         websiteId && e.target.querySelector('[name="unclaimed"]')?.checked,
       );
       let totalCreated = 0,
-        totalSkipped = 0;
+        totalSkipped = 0,
+        totalSkippedPersonal = 0;
       for (let i = 0; i < parsedLeads.length; i += 200) {
         const res = await api("/leads/bulk", "POST", {
           leads: parsedLeads.slice(i, i + 200),
@@ -2535,9 +2539,16 @@ function openImportCsv() {
         });
         totalCreated += res.created || 0;
         totalSkipped += res.skipped || 0;
+        totalSkippedPersonal += res.skippedPersonal || 0;
       }
+      const extraNotes = [
+        totalSkipped ? `${totalSkipped} duplicates skipped` : "",
+        totalSkippedPersonal ? `${totalSkippedPersonal} personal emails rejected` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
       await afterSave(
-        `Imported ${totalCreated} lead${totalCreated === 1 ? "" : "s"}${totalSkipped ? ` (${totalSkipped} duplicates skipped)` : ""}`,
+        `Imported ${totalCreated} lead${totalCreated === 1 ? "" : "s"}${extraNotes ? ` (${extraNotes})` : ""}`,
       );
     } catch (err) {
       formError(e.target, err.message);
