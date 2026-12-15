@@ -424,10 +424,14 @@ test("follow-up notification bell, live alert banner, quick done and mark read",
   await expect(page.locator("#alert-banner")).toContainText("Immediate Due Client");
   await expect(page.locator("#notif-badge")).toBeVisible();
 
-  // Create a follow-up coming up in 8 minutes
+  // Create a follow-up coming up in 40 minutes with custom 1 hr + 45 min reminders
   await page.getByRole("button", { name: "New lead" }).click();
   await page.getByLabel("Contact person").fill("Upcoming Soon Client");
-  await page.getByLabel("Next follow-up").fill(toLocalInput(Date.now() + 8 * 60000));
+  await page.getByLabel("Next follow-up").fill(toLocalInput(Date.now() + 40 * 60000));
+  await page.locator('[data-rem-min="60"]').click();
+  await page.locator("#fu-rem-custom-min").fill("45");
+  await page.locator("#fu-rem-add-btn").click();
+  await expect(page.locator("#fu-rem-summary")).toContainText("1h before, 45m before, 15m before");
   await page.getByRole("button", { name: "Create lead" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
 

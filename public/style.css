@@ -1668,6 +1668,40 @@ button.pw-toggle:hover,
   border-color: #ebd08b;
   color: #6b4500;
 }
+.fu-rem-box {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafbf7;
+  display: grid;
+  gap: 8px;
+}
+.fu-rem-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #2c4334;
+}
+.fu-rem-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fu-rem-chip.active {
+  background: #244f40;
+  color: #fff;
+  border-color: #244f40;
+}
+.fu-rem-custom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.fu-rem-custom input {
+  width: 210px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
 .sectiongap-bottom {
   margin-bottom: 18px;
 }

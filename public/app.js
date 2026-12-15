@@ -416,6 +416,12 @@ function playNotifChime() {
     setTimeout(() => ctx.close().catch(() => {}), 800);
   } catch {}
 }
+function formatReminderOffset(mins) {
+  const m = Number(mins) || 0;
+  if (m >= 1440 && m % 1440 === 0) return `${m / 1440}d`;
+  if (m >= 60 && m % 60 === 0) return `${m / 60}h`;
+  return `${m}m`;
+}
 function notifItems() {
   if (!state.user)
     return {
@@ -428,27 +434,39 @@ function notifItems() {
       all: [],
     };
   const now = Date.now(),
-    soonCutoff = now + 15 * 60000,
     webCutoff = now - 7 * 86400000,
     ack = readNotifSet("orbit_notif_ack"),
     items = [];
   for (const l of pending()) {
     const t = Date.parse(l.followUpAt);
     if (!Number.isFinite(t)) continue;
+    const reminders =
+      Array.isArray(l.followUpReminders) && l.followUpReminders.length
+        ? l.followUpReminders
+        : [15];
     let bucket = null,
-      statusText = "";
+      statusText = "",
+      key = "";
     if (t <= now) {
       bucket = "due";
       statusText = now - t < 15 * 60000 ? "Due now" : "Overdue";
-    } else if (t <= soonCutoff) {
-      bucket = "soon";
-      statusText = `In ${Math.max(1, Math.ceil((t - now) / 60000))}m`;
-    } else if (isDueToday(l)) {
-      bucket = "today";
-      statusText = "Later today";
+      key = `${l.id}:${l.followUpAt}:due`;
+    } else {
+      const triggered = reminders
+        .filter((m) => t - Number(m) * 60000 <= now)
+        .sort((a, b) => a - b);
+      if (triggered.length) {
+        bucket = "soon";
+        const minsLeft = Math.max(1, Math.ceil((t - now) / 60000));
+        statusText = `In ${formatReminderOffset(minsLeft)}`;
+        key = `${l.id}:${l.followUpAt}:rem:${triggered[0]}`;
+      } else if (isDueToday(l)) {
+        bucket = "today";
+        statusText = "Later today";
+        key = `${l.id}:${l.followUpAt}:today`;
+      }
     }
     if (!bucket) continue;
-    const key = `${l.id}:${l.followUpAt}:${bucket}`;
     items.push({
       kind: "followup",
       lead: l,
@@ -582,7 +600,7 @@ function renderNotifPanel() {
     `<div class="notif-item ${x.unread ? "unread" : ""}" data-followup="${x.leadId}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(x.lead.name)}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.service || "Follow-up")} · ${esc(owner(x.lead.ownerId))}</div><div class="notif-item-meta"><span class="pill ${x.bucket}">${esc(x.statusText)}</span><span class="sub small">${esc(date(x.lead.followUpAt))}</span></div></div>${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${x.leadId}" title="Mark follow-up complete">✓ Done</button>` : ""}</div>`;
   const sections = [
     ["Due now & overdue", due],
-    ["Starting within 15 min", soon],
+    ["Upcoming reminders", soon],
     ["Later today", later],
   ]
     .filter(([, list]) => list.length)
@@ -2242,6 +2260,22 @@ function openLead(id, prefill = null) {
   const notesHtml = notesCfg.hidden
     ? ""
     : `<label class="field wide">${esc(notesCfg.label) + (notesCfg.required ? " *" : "")}<textarea name="notes" ${notesCfg.required ? "required" : ""}>${esc(l.notes)}</textarea></label>`;
+  const PRESET_REMINDERS = [
+    [5, "5 min"],
+    [15, "15 min"],
+    [30, "30 min"],
+    [60, "1 hr"],
+    [120, "2 hr"],
+    [1440, "1 day"],
+  ];
+  const selectedReminders = new Set(
+    Array.isArray(l.followUpReminders) && l.followUpReminders.length
+      ? l.followUpReminders.map(Number).filter((n) => Number.isInteger(n) && n >= 1)
+      : [15],
+  );
+  const remindersBoxHtml = fieldCfg("followUpAt").hidden
+    ? ""
+    : `<div class="field wide fu-rem-box" id="fu-rem-box"><span class="fu-rem-label">Follow-up reminders (before time — select multiple)</span><div class="fu-rem-chips" id="fu-rem-chips"></div><div class="fu-rem-custom"><input type="number" id="fu-rem-custom-min" min="1" max="43200" placeholder="Custom minutes (e.g. 45)" aria-label="Custom reminder minutes"><button type="button" class="mini-btn" id="fu-rem-add-btn">＋ Add reminder</button></div><div class="sub small" id="fu-rem-summary"></div></div>`;
   const addFieldBox = canModifyLead
     ? `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="customize-fields-btn">⚙ Customize fields</button></div><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="new-cf-required"> Mandatory</label><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
@@ -2259,8 +2293,57 @@ function openLead(id, prefill = null) {
               .join(""),
           )
         : ""
-    }${renderInput("createdAt", initialCreatedLocal, "datetime-local")}${renderInput("followUpAt", localDate(l.followUpAt), "datetime-local")}${renderInput("expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${renderInput("tags", l.tags || "")}${renderInput("lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div>${notesHtml}</div>${addFieldBox}<datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    }${renderInput("createdAt", initialCreatedLocal, "datetime-local")}${renderInput("followUpAt", localDate(l.followUpAt), "datetime-local")}${remindersBoxHtml}${renderInput("expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${renderInput("tags", l.tags || "")}${renderInput("lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div>${notesHtml}</div>${addFieldBox}<datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
+  const renderRemindersUI = () => {
+    const chipsEl = $("#fu-rem-chips");
+    const sumEl = $("#fu-rem-summary");
+    if (!chipsEl || !sumEl) return;
+    const presetMins = new Set(PRESET_REMINDERS.map(([m]) => m));
+    const customList = Array.from(selectedReminders)
+      .filter((m) => !presetMins.has(m))
+      .sort((a, b) => b - a);
+    chipsEl.innerHTML =
+      PRESET_REMINDERS.map(
+        ([m, label]) =>
+          `<button type="button" class="mini-btn fu-rem-chip ${selectedReminders.has(m) ? "active" : ""}" data-rem-min="${m}">${selectedReminders.has(m) ? "✓ " : ""}${label}</button>`,
+      ).join("") +
+      customList
+        .map(
+          (m) =>
+            `<button type="button" class="mini-btn fu-rem-chip active" data-rem-min="${m}">✓ ${formatReminderOffset(m)} ✕</button>`,
+        )
+        .join("");
+    const sorted = Array.from(selectedReminders).sort((a, b) => b - a);
+    sumEl.textContent = sorted.length
+      ? `Alerts: ${sorted.map((m) => formatReminderOffset(m) + " before").join(", ")} + at follow-up time.`
+      : "Alert at follow-up time only.";
+  };
+  renderRemindersUI();
+  $("#fu-rem-chips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rem-min]");
+    if (!btn) return;
+    const m = Number(btn.dataset.remMin);
+    if (selectedReminders.has(m)) selectedReminders.delete(m);
+    else if (selectedReminders.size < 10) selectedReminders.add(m);
+    else toast("Maximum 10 reminders allowed");
+    renderRemindersUI();
+  });
+  $("#fu-rem-add-btn")?.addEventListener("click", () => {
+    const inp = $("#fu-rem-custom-min");
+    const m = Math.round(Number(inp?.value || 0));
+    if (!Number.isInteger(m) || m < 1 || m > 43200) {
+      toast("Enter minutes between 1 and 43200");
+      return;
+    }
+    if (selectedReminders.size >= 10 && !selectedReminders.has(m)) {
+      toast("Maximum 10 reminders allowed");
+      return;
+    }
+    selectedReminders.add(m);
+    if (inp) inp.value = "";
+    renderRemindersUI();
+  });
   let cfDirty = false;
   modal.addEventListener(
     "close",
@@ -2415,6 +2498,9 @@ function openLead(id, prefill = null) {
         b.createdAt = b.createdAt ? new Date(b.createdAt).toISOString() : "";
       }
       b.followUpAt = b.followUpAt ? new Date(b.followUpAt).toISOString() : "";
+      b.followUpReminders = b.followUpAt
+        ? Array.from(selectedReminders).sort((a, b2) => b2 - a)
+        : [];
       b.expectedCloseAt = b.expectedCloseAt
         ? new Date(b.expectedCloseAt + "T00:00:00").toISOString()
         : "";

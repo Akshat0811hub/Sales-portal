@@ -876,6 +876,22 @@ function leadFields(input, existing, db, user) {
       out[dateKey] = new Date(out[dateKey]).toISOString();
     }
   }
+  if (input.followUpReminders !== undefined) {
+    if (!Array.isArray(input.followUpReminders))
+      fail(400, "followUpReminders must be a list");
+    const minsSet = new Set();
+    for (const rawM of input.followUpReminders) {
+      const m = Number(rawM);
+      if (!Number.isInteger(m) || m < 1 || m > 43200)
+        fail(400, "Each follow-up reminder must be between 1 and 43200 minutes");
+      minsSet.add(m);
+    }
+    if (minsSet.size > 10) fail(400, "Maximum 10 follow-up reminders allowed");
+    out.followUpReminders = Array.from(minsSet).sort((a, b) => b - a);
+  } else if (out.followUpAt && !Array.isArray(out.followUpReminders)) {
+    out.followUpReminders = [15];
+  }
+  if (!out.followUpAt) out.followUpReminders = [];
   if (input.createdAt !== undefined) {
     if (typeof input.createdAt !== "string")
       fail(400, "createdAt must be text");
@@ -2407,6 +2423,7 @@ const handler = async (req, res) => {
           if (b.updatedAt !== lead.updatedAt)
             fail(409, "This follow-up changed. Refresh and try again.");
           lead.followUpAt = "";
+          lead.followUpReminders = [];
         }
         const labelName = lead.name || lead.company || lead.email || "lead";
         audit(db, user, "Logged " + b.type + " on " + labelName, id);

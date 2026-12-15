@@ -1866,4 +1866,37 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
     rec1Cookie,
   );
   assert.equal(unsubOk.status, 200);
+
+  // Custom multiple followUpReminders validation & clearing on completeFollowUp
+  assert.equal(
+    (
+      await request(
+        "/leads",
+        "POST",
+        { name: "Bad Reminder", followUpAt: "2030-01-01T10:00:00.000Z", followUpReminders: [0] },
+        rec1Cookie,
+      )
+    ).status,
+    400,
+  );
+  const remLead = await request(
+    "/leads",
+    "POST",
+    {
+      name: "Multi Reminder Lead",
+      followUpAt: "2030-01-01T10:00:00.000Z",
+      followUpReminders: [15, 1440, 60, 15],
+    },
+    rec1Cookie,
+  );
+  assert.equal(remLead.status, 201);
+  assert.deepEqual(remLead.data.lead.followUpReminders, [1440, 60, 15]);
+  const completedRem = await request(
+    `/leads/${remLead.data.lead.id}/activities`,
+    "POST",
+    { type: "note", text: "Done", completeFollowUp: true, updatedAt: remLead.data.lead.updatedAt },
+    rec1Cookie,
+  );
+  assert.equal(completedRem.status, 200);
+  assert.deepEqual(completedRem.data.lead.followUpReminders, []);
 });
