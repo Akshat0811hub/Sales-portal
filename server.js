@@ -3,7 +3,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const QRCode = require("qrcode");
-const webpush = require("web-push");
+let webpushPromise = null;
+async function getWebPush() {
+  if (!webpushPromise) {
+    webpushPromise = import("web-push").then((m) => m.default || m);
+  }
+  return webpushPromise;
+}
 
 const config = require("./lib/config");
 const {
@@ -270,10 +276,11 @@ function ensurePushConfig(db) {
     !db.pushConfig.publicKey ||
     !db.pushConfig.privateKey
   ) {
-    const keys = webpush.generateVAPIDKeys();
+    const ecdh = crypto.createECDH("prime256v1");
+    ecdh.generateKeys();
     db.pushConfig = {
-      publicKey: keys.publicKey,
-      privateKey: keys.privateKey,
+      publicKey: ecdh.getPublicKey().toString("base64url"),
+      privateKey: ecdh.getPrivateKey().toString("base64url"),
     };
     changed = true;
   }
@@ -284,6 +291,7 @@ async function sendPushNotifications(db, lead, customPayload = null, targetUserO
   const publicKey = process.env.VAPID_PUBLIC_KEY || pushCfg.publicKey;
   const privateKey = process.env.VAPID_PRIVATE_KEY || pushCfg.privateKey;
   if (!publicKey || !privateKey) return false;
+  const webpush = await getWebPush();
   const subject = process.env.VAPID_SUBJECT || "mailto:admin@orbitouch-hr.com";
   const targets = targetUserOnly
     ? [targetUserOnly]
