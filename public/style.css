@@ -1649,6 +1649,20 @@ button.pw-toggle:hover,
   color: #fff;
   border-color: #244f40;
 }
+.push-optin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: #edf5ea;
+  border: 1px solid #b9d4c2;
+  color: #1f3d2d;
+  font-size: 13px;
+}
 .sectiongap-bottom {
   margin-bottom: 18px;
 }

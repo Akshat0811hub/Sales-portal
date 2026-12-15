@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const QRCode = require("qrcode");
+const webpush = require("web-push");
 
 const config = require("./lib/config");
 const {
@@ -260,6 +261,81 @@ function ensureWebsiteConfig(db) {
     changed = true;
   }
   return { config: db.websiteConfig, changed };
+}
+function ensurePushConfig(db) {
+  let changed = false;
+  if (
+    !db.pushConfig ||
+    typeof db.pushConfig !== "object" ||
+    !db.pushConfig.publicKey ||
+    !db.pushConfig.privateKey
+  ) {
+    const keys = webpush.generateVAPIDKeys();
+    db.pushConfig = {
+      publicKey: keys.publicKey,
+      privateKey: keys.privateKey,
+    };
+    changed = true;
+  }
+  return { config: db.pushConfig, changed };
+}
+async function sendPushNotifications(db, lead, customPayload = null, targetUserOnly = null) {
+  const { config: pushCfg } = ensurePushConfig(db);
+  const publicKey = process.env.VAPID_PUBLIC_KEY || pushCfg.publicKey;
+  const privateKey = process.env.VAPID_PRIVATE_KEY || pushCfg.privateKey;
+  if (!publicKey || !privateKey) return false;
+  const subject = process.env.VAPID_SUBJECT || "mailto:admin@orbitouch-hr.com";
+  const targets = targetUserOnly
+    ? [targetUserOnly]
+    : db.users.filter(
+        (u) =>
+          u.active &&
+          Array.isArray(u.pushSubscriptions) &&
+          u.pushSubscriptions.length > 0 &&
+          (!lead.ownerId || u.role === "admin" || u.id === lead.ownerId),
+      );
+  if (!targets.length) return false;
+  const bodyParts = [
+    lead.name || "Website Visitor",
+    lead.company || "",
+    lead.phone || lead.email || "",
+  ].filter(Boolean);
+  const msg = JSON.stringify(
+    customPayload || {
+      title: `🌐 New Website Lead · ${lead.websiteName || "Website"}`,
+      body: bodyParts.join(" · ") || "Open CRM to view details",
+      tag: "web:" + lead.id,
+      leadId: lead.id,
+      url: "/website-leads",
+    },
+  );
+  let pruned = false;
+  const jobs = [];
+  for (const u of targets) {
+    const subs = Array.isArray(u.pushSubscriptions) ? u.pushSubscriptions : [];
+    for (const sub of subs) {
+      if (!sub?.endpoint) continue;
+      jobs.push(
+        webpush
+          .sendNotification(sub, msg, {
+            TTL: 3600,
+            urgency: "high",
+            timeout: 5000,
+            vapidDetails: { subject, publicKey, privateKey },
+          })
+          .catch((err) => {
+            if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+              u.pushSubscriptions = (u.pushSubscriptions || []).filter(
+                (s) => s.endpoint !== sub.endpoint,
+              );
+              pruned = true;
+            }
+          }),
+      );
+    }
+  }
+  await Promise.allSettled(jobs);
+  return pruned;
 }
 function flattenWebhookFields(obj, out = {}, depth = 0) {
   if (!obj || typeof obj !== "object" || depth > 4) return out;
@@ -872,6 +948,7 @@ const apiRoutes = [
   [/^\/api\/website-config$/, ["PATCH"]],
   [/^\/api\/website-config\/rotate-secret$/, ["POST"]],
   [/^\/api\/website-config\/test$/, ["POST"]],
+  [/^\/api\/push\/(subscribe|unsubscribe|test)$/, ["POST"]],
 ];
 const tokenKey = (token) =>
   crypto.createHash("sha256").update(token).digest("hex");
@@ -938,6 +1015,7 @@ const handler = async (req, res) => {
         "/app.js": "app.js",
         "/routes.js": "routes.js",
         "/style.css": "style.css",
+        "/sw.js": "sw.js",
       };
       const file = routes.pageFor(route) ? "index.html" : files[route];
       if (!file) return reply(404, { error: "Not found" });
@@ -955,6 +1033,7 @@ const handler = async (req, res) => {
             ? "text/css; charset=utf-8"
             : "text/html; charset=utf-8",
         "Cache-Control": "no-cache",
+        ...(route === "/sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
         ...securityHeaders,
       });
       return res.end(req.method === "HEAD" ? undefined : contents);
@@ -1070,6 +1149,9 @@ const handler = async (req, res) => {
         String(req.headers.referer || req.headers.origin || ""),
       );
       const lead = createWebsiteLead(db, website, parsed, "Wix / Website");
+      try {
+        await sendPushNotifications(db, lead);
+      } catch {}
       await persist(db);
       return reply(201, {
         ok: true,
@@ -1361,7 +1443,8 @@ const handler = async (req, res) => {
     if (route === "/api/me") return reply(200, { user: clean(user) });
     if (route === "/api/workspace" && method === "GET") {
       const { config: siteCfg, changed: siteCfgChanged } = ensureWebsiteConfig(db);
-      if (siteCfgChanged && user.role === "admin") {
+      const { config: pushCfg, changed: pushCfgChanged } = ensurePushConfig(db);
+      if ((siteCfgChanged && user.role === "admin") || pushCfgChanged) {
         try {
           await persist(db);
         } catch {}
@@ -1380,6 +1463,7 @@ const handler = async (req, res) => {
             ? db.wonCustomFields.bgv
             : [],
         },
+        pushPublicKey: process.env.VAPID_PUBLIC_KEY || pushCfg.publicKey,
         websiteConfig:
           user.role === "admin"
             ? {
@@ -1501,8 +1585,69 @@ const handler = async (req, res) => {
         websiteHint: website.id,
       };
       const lead = createWebsiteLead(db, website, parsed, user.name);
+      try {
+        await sendPushNotifications(db, lead);
+      } catch {}
       await persist(db);
       return reply(201, { ok: true, lead: leadForUser(lead, user) });
+    }
+    if (route === "/api/push/subscribe" && req.method === "POST") {
+      const sub = payload.subscription;
+      if (
+        !sub ||
+        typeof sub !== "object" ||
+        typeof sub.endpoint !== "string" ||
+        !sub.endpoint.startsWith("https://") ||
+        !sub.keys ||
+        typeof sub.keys.p256dh !== "string" ||
+        typeof sub.keys.auth !== "string"
+      )
+        fail(400, "Invalid push subscription");
+      ensurePushConfig(db);
+      const list = Array.isArray(user.pushSubscriptions)
+        ? user.pushSubscriptions.filter((s) => s.endpoint !== sub.endpoint)
+        : [];
+      list.unshift({
+        endpoint: text(sub.endpoint, 1000),
+        keys: {
+          p256dh: text(sub.keys.p256dh, 300),
+          auth: text(sub.keys.auth, 300),
+        },
+        updatedAt: stamp(),
+      });
+      user.pushSubscriptions = list.slice(0, 5);
+      await persist(db);
+      return reply(200, { ok: true, count: user.pushSubscriptions.length });
+    }
+    if (route === "/api/push/unsubscribe" && req.method === "POST") {
+      const endpoint = text(payload.endpoint || "", 1000);
+      if (endpoint && Array.isArray(user.pushSubscriptions)) {
+        user.pushSubscriptions = user.pushSubscriptions.filter(
+          (s) => s.endpoint !== endpoint,
+        );
+        await persist(db);
+      }
+      return reply(200, { ok: true });
+    }
+    if (route === "/api/push/test" && req.method === "POST") {
+      const hasSubs =
+        Array.isArray(user.pushSubscriptions) && user.pushSubscriptions.length > 0;
+      if (hasSubs) {
+        const pruned = await sendPushNotifications(
+          db,
+          { id: "test-alert", ownerId: user.id },
+          {
+            title: "🔔 Orbit CRM Priority Alert Active",
+            body: "Desktop alerts will pop up on top of all apps whenever a new website lead or follow-up arrives.",
+            tag: "orbit-test-" + Date.now(),
+            leadId: "",
+            url: "/website-leads",
+          },
+          user,
+        );
+        if (pruned) await persist(db);
+      }
+      return reply(200, { ok: true, pushSent: hasSubs });
     }
     if (route === "/api/field-config" && req.method === "PATCH") {
       const perms = permissionsFor(user);

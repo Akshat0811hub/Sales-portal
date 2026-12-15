@@ -1839,4 +1839,31 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   assert.equal(histImport.data.leads[0].websiteName, "Orbitouch Hiring");
   assert.equal(histImport.data.leads[0].ownerId, "");
   assert.equal(histImport.data.leads[0].createdAt, "2026-10-05T09:15:00.000Z");
+
+  // Service worker & Web Push subscription endpoints
+  const swRes = await fetch(base + "/sw.js");
+  assert.equal(swRes.status, 200);
+  assert.match(swRes.headers.get("content-type") || "", /javascript/);
+  assert.ok(wsAdminAfter.data.pushPublicKey && wsAdminAfter.data.pushPublicKey.length > 20);
+  assert.equal((await request("/push/subscribe", "POST", { subscription: {} }, rec1Cookie)).status, 400);
+  const subOk = await request(
+    "/push/subscribe",
+    "POST",
+    {
+      subscription: {
+        endpoint: "https://fcm.googleapis.com/fcm/send/fake-endpoint-1",
+        keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", auth: "tBHItJI5svbpez7KI4CCXg" },
+      },
+    },
+    rec1Cookie,
+  );
+  assert.equal(subOk.status, 200);
+  assert.equal(subOk.data.count, 1);
+  const unsubOk = await request(
+    "/push/unsubscribe",
+    "POST",
+    { endpoint: "https://fcm.googleapis.com/fcm/send/fake-endpoint-1" },
+    rec1Cookie,
+  );
+  assert.equal(unsubOk.status, 200);
 });

@@ -32,7 +32,86 @@ let sessionEpoch = 0,
   refreshVersion = 0,
   notifOpen = false,
   notifInterval = null,
-  pollInterval = null;
+  pollInterval = null,
+  swRegistration = null,
+  swMessageBound = false,
+  pushBannerDismissed = false,
+  pendingOpenLeadId = new URLSearchParams(location.search).get("openLead") || "";
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+async function ensureServiceWorkerAndPush() {
+  if (!("serviceWorker" in navigator) || !state.user) return;
+  try {
+    swRegistration =
+      swRegistration || (await navigator.serviceWorker.register("/sw.js"));
+    if (!swMessageBound) {
+      swMessageBound = true;
+      navigator.serviceWorker.addEventListener("message", (ev) => {
+        if (ev.data?.type === "OPEN_LEAD" && ev.data.leadId && state.user) {
+          claimAndOpenLead(ev.data.leadId);
+        }
+      });
+    }
+    if (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted" &&
+      "PushManager" in window &&
+      state.pushPublicKey
+    ) {
+      const reg = await navigator.serviceWorker.ready;
+      swRegistration = reg;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(state.pushPublicKey),
+        });
+      }
+      if (sub) {
+        const subJson = sub.toJSON();
+        const sigKey = "orbit_push_ep_" + state.user.id;
+        if (sessionStorage.getItem(sigKey) !== subJson.endpoint) {
+          await api("/push/subscribe", "POST", { subscription: subJson });
+          sessionStorage.setItem(sigKey, subJson.endpoint);
+        }
+      }
+    }
+  } catch {}
+}
+async function showDesktopAlert(title, body, tag, leadId = "") {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted")
+    return;
+  const opts = {
+    body,
+    tag,
+    icon: "/favicon.ico",
+    badge: "/favicon.ico",
+    requireInteraction: true,
+    renotify: true,
+    data: { leadId, url: "/website-leads" },
+  };
+  try {
+    if (swRegistration || ("serviceWorker" in navigator && navigator.serviceWorker.controller)) {
+      const reg = swRegistration || (await navigator.serviceWorker.ready);
+      await reg.showNotification(title, opts);
+      return;
+    }
+  } catch {}
+  try {
+    const n = new Notification(title, opts);
+    n.onclick = () => {
+      window.focus();
+      if (leadId) claimAndOpenLead(leadId);
+      n.close();
+    };
+  } catch {}
+}
 const isAdmin = () => state.user?.role === "admin";
 const DEFAULT_FIELDS = [
   { key: "name", label: "Contact person", required: false, hidden: false },
@@ -488,7 +567,7 @@ function renderNotifPanel() {
     : perm === "default"
       ? `<button type="button" class="mini-btn" data-action="enable-browser-notifs">🔔 Allow desktop alerts</button>`
       : perm === "granted"
-        ? `<span class="pill mfa-on">Desktop alerts: On</span>`
+        ? `<span class="pill mfa-on">Desktop alerts: On</span><button type="button" class="mini-btn" data-action="test-desktop-alert" title="Send a test Windows desktop popup">⚡ Test alert</button>`
         : `<span class="sub small">Desktop alerts blocked in browser</span>`;
   const webSection = websiteAlerts.length
     ? `<div class="notif-group">🌐 New website leads (${websiteAlerts.length})</div>${websiteAlerts
@@ -560,30 +639,17 @@ function checkFollowUpAlerts(initialLoad = false) {
   if (newlyFired) {
     showAlertBanner(newlyFired);
     playNotifChime();
-    if (
-      typeof Notification !== "undefined" &&
-      Notification.permission === "granted"
-    ) {
-      try {
-        const isWeb = newlyFired.kind === "website";
-        const n = new Notification(
-          isWeb
-            ? `New Website Lead · ${newlyFired.websiteName}`
-            : `Orbit Follow-up (${newlyFired.statusText})`,
-          {
-            body: isWeb
-              ? `${leadTitle(newlyFired.lead)}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""}${newlyFired.lead.phone ? " · " + newlyFired.lead.phone : ""}`
-              : `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
-            tag: newlyFired.key,
-          },
-        );
-        n.onclick = () => {
-          window.focus();
-          claimAndOpenLead(newlyFired.leadId);
-          n.close();
-        };
-      } catch {}
-    }
+    const isWeb = newlyFired.kind === "website";
+    showDesktopAlert(
+      isWeb
+        ? `🌐 New Website Lead · ${newlyFired.websiteName}`
+        : `Orbit Follow-up (${newlyFired.statusText})`,
+      isWeb
+        ? `${leadTitle(newlyFired.lead)}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""}${newlyFired.lead.phone ? " · " + newlyFired.lead.phone : ""}`
+        : `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
+      newlyFired.key,
+      newlyFired.leadId,
+    );
   } else if (pendingPopup) {
     showAlertBanner(pendingPopup);
   }
@@ -601,12 +667,7 @@ function ensureNotifTimers() {
     }, 15000);
   if (!pollInterval)
     pollInterval = setInterval(async () => {
-      if (
-        !state.user ||
-        modal.open ||
-        document.visibilityState === "hidden"
-      )
-        return;
+      if (!state.user || modal.open) return;
       const epoch = sessionEpoch;
       const prevCount = state.leads.length;
       try {
@@ -621,7 +682,7 @@ function ensureNotifTimers() {
         }
         checkFollowUpAlerts(false);
       } catch {}
-    }, 30000);
+    }, 20000);
 }
 async function api(url, method = "GET", data) {
   const epoch = sessionEpoch;
@@ -676,7 +737,13 @@ async function refresh() {
   state = ws;
   render();
   ensureNotifTimers();
+  ensureServiceWorkerAndPush();
   checkFollowUpAlerts(true);
+  if (pendingOpenLeadId) {
+    const openId = pendingOpenLeadId;
+    pendingOpenLeadId = "";
+    if (state.leads.some((l) => l.id === openId)) claimAndOpenLead(openId);
+  }
   return true;
 }
 function navigate(next, replace = false) {
@@ -862,7 +929,13 @@ function render() {
   const storagePill = storageInfo
     ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
     : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content"><div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  const pushOptInBar =
+    typeof Notification !== "undefined" &&
+    Notification.permission === "default" &&
+    !pushBannerDismissed
+      ? `<div class="push-optin-bar" id="push-optin-bar"><span>🔔 <strong>Enable Desktop Priority Alerts</strong> — get website lead &amp; follow-up popups on top of Gmail, Files &amp; Desktop even when CRM is in the background.</span><div class="actions"><button type="button" class="mini-btn primary-mini" data-action="enable-browser-notifs">Enable Desktop Alerts</button><button type="button" class="mini-btn" data-action="dismiss-push-banner" aria-label="Dismiss">✕</button></div></div>`
+      : "";
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content">${pushOptInBar}<div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
 }
@@ -1335,9 +1408,35 @@ function bind() {
             break;
           case "enable-browser-notifs":
             if (typeof Notification !== "undefined") {
-              await Notification.requestPermission();
-              renderNotifPanel();
+              const perm = await Notification.requestPermission();
+              if (perm === "granted") {
+                await ensureServiceWorkerAndPush();
+                await showDesktopAlert(
+                  "🔔 Orbit CRM Desktop Alerts Active",
+                  "Website leads & follow-ups will now pop up on top of all apps.",
+                  "orbit-enabled-" + Date.now(),
+                );
+                playNotifChime();
+                toast("Desktop priority alerts enabled");
+              }
+              render();
             }
+            break;
+          case "dismiss-push-banner":
+            pushBannerDismissed = true;
+            render();
+            break;
+          case "test-desktop-alert":
+            el.disabled = true;
+            await ensureServiceWorkerAndPush();
+            await api("/push/test", "POST", {});
+            await showDesktopAlert(
+              "🔔 Orbit CRM Priority Alert Test",
+              "This popup appears on top of Gmail, Files & Desktop whenever a website lead arrives.",
+              "orbit-test-local-" + Date.now(),
+            );
+            playNotifChime();
+            toast("Test Windows alert sent");
             break;
           case "toggle-notif-sound":
             try {
