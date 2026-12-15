@@ -1663,6 +1663,11 @@ button.pw-toggle:hover,
   color: #1f3d2d;
   font-size: 13px;
 }
+.push-denied-bar {
+  background: #fff6e0;
+  border-color: #ebd08b;
+  color: #6b4500;
+}
 .sectiongap-bottom {
   margin-bottom: 18px;
 }

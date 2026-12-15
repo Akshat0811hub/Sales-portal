@@ -2165,6 +2165,25 @@ const handler = async (req, res) => {
       db.leads.unshift(lead);
       const labelName = lead.name || lead.company || lead.email || "lead";
       audit(db, user, "Created " + labelName, lead.id);
+      if (lead.ownerId && lead.ownerId !== user.id) {
+        const assignee = db.users.find((u) => u.active && u.id === lead.ownerId);
+        if (assignee) {
+          try {
+            await sendPushNotifications(
+              db,
+              lead,
+              {
+                title: `📌 New Lead Assigned: ${lead.name || lead.company || "Lead"}`,
+                body: `${user.name} assigned a lead to you${lead.followUpAt ? " · Follow-up scheduled" : ""}`,
+                tag: "assign:" + lead.id,
+                leadId: lead.id,
+                url: "/leads",
+              },
+              assignee,
+            );
+          } catch {}
+        }
+      }
       await persist(db);
       return reply(201, { lead: leadForUser(lead, user) });
     }
@@ -2421,6 +2440,34 @@ const handler = async (req, res) => {
         db.leads[index] = lead;
         const labelName = lead.name || lead.company || lead.email || "lead";
         audit(db, user, "Updated " + labelName, id);
+        if (lead.ownerId && lead.ownerId !== user.id) {
+          const reassigned = lead.ownerId !== previous.ownerId;
+          const followUpChanged =
+            Boolean(lead.followUpAt) && lead.followUpAt !== previous.followUpAt;
+          if (reassigned || followUpChanged) {
+            const assignee = db.users.find((u) => u.active && u.id === lead.ownerId);
+            if (assignee) {
+              try {
+                await sendPushNotifications(
+                  db,
+                  lead,
+                  {
+                    title: reassigned
+                      ? `📌 Lead Assigned: ${labelName}`
+                      : `⏰ Follow-up Scheduled: ${labelName}`,
+                    body: reassigned
+                      ? `${user.name} assigned ${labelName} to you`
+                      : `${user.name} set a follow-up for ${labelName}`,
+                    tag: (reassigned ? "assign:" : "fu:") + lead.id,
+                    leadId: lead.id,
+                    url: reassigned ? "/leads" : "/follow-ups",
+                  },
+                  assignee,
+                );
+              } catch {}
+            }
+          }
+        }
       } else if (req.method === "DELETE") {
         requirePermission(user, "archiveLeads");
         if (

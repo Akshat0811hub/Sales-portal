@@ -618,7 +618,7 @@ function checkFollowUpAlerts(initialLoad = false) {
   const { urgent, websiteAlerts } = notifItems();
   const ack = readNotifSet("orbit_notif_ack");
   const fired = readNotifSet("orbit_notif_fired");
-  let newlyFired = null;
+  const newlyFiredList = [];
   let pendingPopup = null;
   for (const item of websiteAlerts) {
     if (ack.has(item.key)) continue;
@@ -626,30 +626,34 @@ function checkFollowUpAlerts(initialLoad = false) {
     if (fired.has(item.key)) continue;
     const isOldOnLoad = initialLoad && now - item.timeMs > 2 * 3600000;
     fired.add(item.key);
-    if (!isOldOnLoad && !newlyFired) newlyFired = item;
+    if (!isOldOnLoad) newlyFiredList.push(item);
   }
   for (const item of urgent) {
-    if (ack.has(item.key) || fired.has(item.key)) continue;
+    if (ack.has(item.key)) continue;
+    if (!pendingPopup) pendingPopup = item;
+    if (fired.has(item.key)) continue;
     const isAncientOverdue = initialLoad && now - item.timeMs > 2 * 3600000;
     fired.add(item.key);
-    if (!isAncientOverdue && !newlyFired) newlyFired = item;
+    if (!isAncientOverdue) newlyFiredList.push(item);
   }
   writeNotifSet("orbit_notif_fired", fired);
   updateNotifUI();
-  if (newlyFired) {
-    showAlertBanner(newlyFired);
+  if (newlyFiredList.length) {
+    showAlertBanner(newlyFiredList[0]);
     playNotifChime();
-    const isWeb = newlyFired.kind === "website";
-    showDesktopAlert(
-      isWeb
-        ? `🌐 New Website Lead · ${newlyFired.websiteName}`
-        : `Orbit Follow-up (${newlyFired.statusText})`,
-      isWeb
-        ? `${leadTitle(newlyFired.lead)}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""}${newlyFired.lead.phone ? " · " + newlyFired.lead.phone : ""}`
-        : `${newlyFired.lead.name}${newlyFired.lead.company ? " · " + newlyFired.lead.company : ""} — ${date(newlyFired.lead.followUpAt)}`,
-      newlyFired.key,
-      newlyFired.leadId,
-    );
+    for (const item of newlyFiredList.slice(0, 3)) {
+      const isWeb = item.kind === "website";
+      showDesktopAlert(
+        isWeb
+          ? `🌐 New Website Lead · ${item.websiteName}`
+          : `⏰ Orbit Follow-up (${item.statusText})`,
+        isWeb
+          ? `${leadTitle(item.lead)}${item.lead.company ? " · " + item.lead.company : ""}${item.lead.phone ? " · " + item.lead.phone : ""}`
+          : `${leadTitle(item.lead)}${item.lead.company ? " · " + item.lead.company : ""} — ${date(item.lead.followUpAt)}`,
+        item.key,
+        item.leadId,
+      );
+    }
   } else if (pendingPopup) {
     showAlertBanner(pendingPopup);
   }
@@ -660,29 +664,40 @@ function stopNotifTimers() {
   notifInterval = null;
   pollInterval = null;
 }
+let focusSyncBound = false;
+async function silentWorkspaceSync() {
+  if (!state.user || modal.open) return;
+  const epoch = sessionEpoch;
+  const sig = (ws) =>
+    (ws?.leads || []).map((l) => `${l.id}:${l.updatedAt}:${l.ownerId}`).join("|");
+  const prevSig = sig(state);
+  try {
+    const ws = await api("/workspace");
+    if (!ws?.user || epoch !== sessionEpoch) return;
+    state = ws;
+    if (
+      sig(ws) !== prevSig &&
+      !document.activeElement?.matches("input, textarea, select")
+    ) {
+      render();
+    }
+    checkFollowUpAlerts(false);
+  } catch {}
+}
 function ensureNotifTimers() {
   if (!notifInterval)
     notifInterval = setInterval(() => {
       if (state.user) checkFollowUpAlerts(false);
     }, 15000);
   if (!pollInterval)
-    pollInterval = setInterval(async () => {
-      if (!state.user || modal.open) return;
-      const epoch = sessionEpoch;
-      const prevCount = state.leads.length;
-      try {
-        const ws = await api("/workspace");
-        if (!ws?.user || epoch !== sessionEpoch) return;
-        state = ws;
-        if (
-          ws.leads.length !== prevCount &&
-          !document.activeElement?.matches("input, textarea, select")
-        ) {
-          render();
-        }
-        checkFollowUpAlerts(false);
-      } catch {}
-    }, 20000);
+    pollInterval = setInterval(silentWorkspaceSync, 20000);
+  if (!focusSyncBound) {
+    focusSyncBound = true;
+    window.addEventListener("focus", silentWorkspaceSync);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") silentWorkspaceSync();
+    });
+  }
 }
 async function api(url, method = "GET", data) {
   const epoch = sessionEpoch;
@@ -929,12 +944,14 @@ function render() {
   const storagePill = storageInfo
     ? `<button type="button" class="pill storage-pill storage-${esc(storageInfo.status)}" data-action="storage" title="${esc(state.storage.limitLabel)}" aria-label="Database storage usage">💾 ${esc(formatBytes(storageInfo.used))}${storageInfo.hasLimit ? ` / ${esc(formatBytes(storageInfo.limit))} (${esc(storageInfo.pctLabel)})` : ""}</button>`
     : "";
+  const notifPerm =
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported";
   const pushOptInBar =
-    typeof Notification !== "undefined" &&
-    Notification.permission === "default" &&
-    !pushBannerDismissed
+    notifPerm === "default" && !pushBannerDismissed
       ? `<div class="push-optin-bar" id="push-optin-bar"><span>🔔 <strong>Enable Desktop Priority Alerts</strong> — get website lead &amp; follow-up popups on top of Gmail, Files &amp; Desktop even when CRM is in the background.</span><div class="actions"><button type="button" class="mini-btn primary-mini" data-action="enable-browser-notifs">Enable Desktop Alerts</button><button type="button" class="mini-btn" data-action="dismiss-push-banner" aria-label="Dismiss">✕</button></div></div>`
-      : "";
+      : notifPerm === "denied" && !pushBannerDismissed
+        ? `<div class="push-optin-bar push-denied-bar" id="push-optin-bar"><span>🔕 <strong>Desktop alerts are blocked in this browser.</strong> Click the 🔒 lock icon in the address bar → <em>Notifications → Allow</em>, then reload so follow-ups &amp; website leads pop up everywhere.</span><button type="button" class="mini-btn" data-action="dismiss-push-banner" aria-label="Dismiss">✕</button></div>`
+        : "";
   app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content">${pushOptInBar}<div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
@@ -1049,7 +1066,19 @@ function overview() {
         .join("")}</div></section>`
     : "";
 
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section>${homeWebSection}<section class="stats">${statCards
+  const homeFollowUpLeads = pending()
+    .filter((l) => overdue(l) || isDueToday(l))
+    .slice(0, 6);
+  const homeFollowUpSection = homeFollowUpLeads.length
+    ? `<section class="panel sectiongap"><div class="panelhead"><div><h2>⏰ Follow-ups due &amp; today ${due.length ? `<span class="pill overdue">${due.length} overdue</span>` : ""}</h2><span class="sub small">Your scheduled follow-up reminders requiring action today.</span></div><button type="button" data-page="Follow-ups" class="text-button small">All follow-ups ↗</button></div><div class="panelbody home-web-list">${homeFollowUpLeads
+        .map(
+          (l) =>
+            `<div class="home-web-row"><div class="home-web-main"><div class="home-web-title"><button type="button" class="text-button" data-lead="${l.id}"><strong>${esc(leadTitle(l))}</strong></button><span class="pill ${overdue(l) ? "overdue" : "soon"}">${overdue(l) ? "Overdue" : "Due today"}</span>${admin ? `<span class="pill">${esc(owner(l.ownerId))}</span>` : ""}</div><div class="sub small">${esc(l.company || l.service || "Follow-up")} · ${esc(date(l.followUpAt))}</div></div><div class="actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1">+1d</button>` : ""}<button type="button" class="mini-btn" data-lead="${l.id}">Open</button></div></div>`,
+        )
+        .join("")}</div></section>`
+    : "";
+
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section>${homeWebSection}${homeFollowUpSection}<section class="stats">${statCards
     .map(
       ([label, n, foot]) =>
         `<article class="stat"><div class="stat-label">${label}<span>↗</span></div><div class="stat-value">${n}</div><div class="stat-foot">${foot}</div></article>`,
