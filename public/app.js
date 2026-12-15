@@ -90,8 +90,8 @@ async function showDesktopAlert(title, body, tag, leadId = "") {
   const opts = {
     body,
     tag,
-    icon: "/favicon.ico",
-    badge: "/favicon.ico",
+    icon: "/favicon.svg",
+    badge: "/favicon.svg",
     requireInteraction: true,
     renotify: true,
     data: { leadId, url: "/website-leads" },

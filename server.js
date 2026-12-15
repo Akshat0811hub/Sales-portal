@@ -1040,6 +1040,7 @@ const handler = async (req, res) => {
         "/routes.js": "routes.js",
         "/style.css": "style.css",
         "/sw.js": "sw.js",
+        "/favicon.svg": "favicon.svg",
       };
       const file = routes.pageFor(route) ? "index.html" : files[route];
       if (!file) return reply(404, { error: "Not found" });
@@ -1055,7 +1056,9 @@ const handler = async (req, res) => {
           ? "text/javascript; charset=utf-8"
           : route.endsWith(".css")
             ? "text/css; charset=utf-8"
-            : "text/html; charset=utf-8",
+            : route.endsWith(".svg")
+              ? "image/svg+xml; charset=utf-8"
+              : "text/html; charset=utf-8",
         "Cache-Control": "no-cache",
         ...(route === "/sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
         ...securityHeaders,

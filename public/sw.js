@@ -17,8 +17,8 @@ self.addEventListener("push", (event) => {
   const options = {
     body: payload.body || "New update in your sales workspace",
     tag: payload.tag || "orbit-crm-alert",
-    icon: "/favicon.ico",
-    badge: "/favicon.ico",
+    icon: "/favicon.svg",
+    badge: "/favicon.svg",
     requireInteraction: true,
     renotify: true,
     vibrate: [200, 100, 200],
