@@ -1819,6 +1819,14 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   const wsAdminAfter = await request("/workspace", "GET", undefined, admin);
   assert.ok(wsAdminAfter.data.leads.some((l) => l.id === hook1.data.id));
 
+  // Recruiter cannot unclaim; Admin can unclaim and return lead to all recruiters' pool
+  assert.equal((await request(`/leads/${hook1.data.id}/unclaim`, "POST", {}, rec1Cookie)).status, 403);
+  const unclaimRes = await request(`/leads/${hook1.data.id}/unclaim`, "POST", {}, admin);
+  assert.equal(unclaimRes.status, 200);
+  assert.equal(unclaimRes.data.lead.ownerId, "");
+  const wsR2PoolAgain = await request("/workspace", "GET", undefined, rec2Cookie);
+  assert.ok(wsR2PoolAgain.data.leads.some((l) => l.id === hook1.data.id));
+
   // Bulk import historical website leads with original submission date & unclaimed pool (rejects personal emails)
   const histImport = await request(
     "/leads/bulk",

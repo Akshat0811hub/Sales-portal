@@ -28,6 +28,7 @@ let state = {
   pipelineOwner = "";
 const isWebsiteLead = (l) =>
   Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
+const isPoolLead = (l) => isWebsiteLead(l) || Boolean(l?.unclaimedPool);
 const PAGE_SIZE = 50;
 let sessionEpoch = 0,
   refreshVersion = 0,
@@ -320,7 +321,7 @@ const owner = (id) =>
   id ? state.users.find((u) => u.id === id)?.name || "Unassigned" : "Unclaimed (Pool)";
 async function claimAndOpenLead(id) {
   const l = state.leads.find((x) => x.id === id);
-  if (l && !l.ownerId && isWebsiteLead(l) && !isAdmin()) {
+  if (l && !l.ownerId && isPoolLead(l) && !isAdmin()) {
     try {
       await api("/leads/" + id + "/claim", "POST", {});
       await refresh();
@@ -1305,7 +1306,11 @@ function table(leads, compact = false) {
       const ownerCell = l.ownerId
         ? esc(owner(l.ownerId))
         : '<span class="pill claim-pill">🔓 Unclaimed</span>';
-      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><button data-lead="${l.id}">${!l.ownerId && !admin && isWebsiteLead(l) ? "Claim & open" : can("editLeads") ? "Edit lead" : "View lead"}</button></td></tr>`;
+      const unclaimBtn =
+        admin && l.ownerId && (isPoolLead(l) || l.claimedAt)
+          ? ` <button type="button" class="mini-btn" data-unclaim="${l.id}" title="Return lead to unclaimed pool">🔓 Unclaim</button>`
+          : "";
+      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><div class="actions"><button data-lead="${l.id}">${!l.ownerId && !admin && isPoolLead(l) ? "Claim & open" : can("editLeads") ? "Edit lead" : "View lead"}</button>${unclaimBtn}</div></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -1417,6 +1422,11 @@ function bind() {
         });
         await refresh();
         toast("Test website lead added");
+      } else if (el.dataset.unclaim) {
+        el.disabled = true;
+        await api("/leads/" + el.dataset.unclaim + "/unclaim", "POST", {});
+        await refresh();
+        toast("Lead returned to unclaimed pool");
       } else if (el.dataset.removeWix !== undefined) {
         const row = el.closest("[data-wix-row]");
         if (row) row.remove();
@@ -2325,16 +2335,17 @@ function openLead(id, prefill = null) {
       admin
         ? renderSelect(
             "ownerId",
-            state.users
-              .filter((u) => u.active || u.id === l.ownerId)
-              .map(
-                (u) =>
-                  `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
-              )
-              .join(""),
+            `<option value="" ${!l.ownerId ? "selected" : ""}>🔓 Unclaimed (First-to-claim pool)</option>` +
+              state.users
+                .filter((u) => u.active || u.id === l.ownerId)
+                .map(
+                  (u) =>
+                    `<option value="${u.id}" ${u.id === l.ownerId ? "selected" : ""}>${esc(u.name)}</option>`,
+                )
+                .join(""),
           )
         : ""
-    }${renderInput("createdAt", initialCreatedLocal, "datetime-local")}${renderInput("followUpAt", localDate(l.followUpAt), "datetime-local")}${remindersBoxHtml}${renderInput("expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${renderInput("tags", l.tags || "")}${renderInput("lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div>${notesHtml}</div>${addFieldBox}<datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button></div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
+    }${renderInput("createdAt", initialCreatedLocal, "datetime-local")}${renderInput("followUpAt", localDate(l.followUpAt), "datetime-local")}${remindersBoxHtml}${renderInput("expectedCloseAt", localDateOnly(l.expectedCloseAt), "date")}${renderInput("tags", l.tags || "")}${renderInput("lostReason", l.lostReason || "", "text", false, 'list="lost-reason-list"')}<div id="custom-fields-wrap">${cfHtml}</div>${notesHtml}</div>${addFieldBox}<datalist id="lost-reason-list"><option value="Price / Budget"><option value="Went with Competitor"><option value="No Response"><option value="Not Qualified"><option value="Timing / Later"><option value="Requirements Mismatch"></datalist><p class="error" id="form-error"></p><div class="modalfoot">${id ? `<div class="modalfoot-left"><button type="button" id="archive" class="danger">${l.archived ? "Restore lead" : "Archive lead"}</button><button type="button" id="delete-lead" class="danger">Delete lead</button>${admin && l.ownerId ? '<button type="button" id="unclaim-lead">🔓 Unclaim</button>' : ""}</div>` : "<span></span>"}<button class="primary">${id ? "Save changes" : "Create lead"} →</button></div></form>${id ? `<div class="sectiongap"><h2>Conversation & activity</h2><form id="activity-form" class="activityform"><select name="type" aria-label="Activity type">${options(["note", "call", "email", "meeting"], "note")}</select><input name="text" required placeholder="What happened? Add an update…" aria-label="Activity details"><button class="primary">Log activity</button><label class="small"><input type="checkbox" name="completeFollowUp"> Mark current follow-up complete</label></form><div>${l.activities.map((a) => `<div class="timeline"><span class="pill">${esc(a.type)}</span> ${esc(a.text)}<small>${esc(a.actor)} · ${date(a.time)}</small></div>`).join("")}</div></div>` : ""}</div>`,
   );
   const renderRemindersUI = () => {
     const chipsEl = $("#fu-rem-chips");
@@ -2597,6 +2608,17 @@ function openLead(id, prefill = null) {
       formError($("#lead-form"), err.message);
     } finally {
       if (btn.isConnected) btn.disabled = !can("archiveLeads");
+    }
+  });
+  $("#unclaim-lead")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api("/leads/" + id + "/unclaim", "POST", {});
+      await afterSave("Lead returned to unclaimed pool");
+    } catch (err) {
+      formError($("#lead-form"), err.message);
+      if (btn.isConnected) btn.disabled = false;
     }
   });
   if (id)

@@ -924,8 +924,14 @@ function leadFields(input, existing, db, user) {
     fail(400, "Invalid deal value");
   if (user.role !== "admin" && out.ownerId !== user.id)
     fail(403, "Only administrators can reassign leads");
+  if (!out.ownerId && user.role === "admin") {
+    out.unclaimedPool = true;
+    out.claimedAt = "";
+  } else if (out.ownerId) {
+    out.unclaimedPool = false;
+  }
   if (
-    (out.ownerId || !isWebsiteLead(out)) &&
+    (out.ownerId || (!isWebsiteLead(out) && !out.unclaimedPool)) &&
     !db.users.some(
       (u) =>
         u.id === out.ownerId &&
@@ -966,6 +972,7 @@ const apiRoutes = [
   [/^\/api\/leads\/bulk$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads\/[^/]+\/claim$/, ["POST"]],
+  [/^\/api\/leads\/[^/]+\/unclaim$/, ["POST"]],
   [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
   [/^\/api\/webhooks\/website$/, ["POST"]],
@@ -1516,7 +1523,7 @@ const handler = async (req, res) => {
             (l) =>
               user.role === "admin" ||
               l.ownerId === user.id ||
-              (!l.ownerId && isWebsiteLead(l)),
+              (!l.ownerId && (isWebsiteLead(l) || l.unclaimedPool)),
           )
           .map((l) => leadForUser(l, user)),
         audit: user.role === "admin" ? db.audit.slice(0, 200) : [],
@@ -2212,8 +2219,8 @@ const handler = async (req, res) => {
       let lead = db.leads[index];
       if (!lead) fail(404, "Lead not found");
       if (route.endsWith("/claim") && req.method === "POST") {
-        if (!isWebsiteLead(lead))
-          fail(400, "Only website leads can be claimed");
+        if (!isWebsiteLead(lead) && !lead.unclaimedPool)
+          fail(400, "Only pool/website leads can be claimed");
         if (lead.ownerId) {
           if (lead.ownerId === user.id)
             return reply(200, {
@@ -2229,16 +2236,52 @@ const handler = async (req, res) => {
         }
         const claimTime = stamp(lead.updatedAt);
         lead.ownerId = user.id;
+        lead.unclaimedPool = false;
         lead.claimedAt = claimTime;
         lead.updatedAt = claimTime;
         lead.activities.unshift({
           id: crypto.randomUUID(),
           type: "note",
-          text: `Claimed website lead (${lead.websiteName || "Website"})`,
+          text: `Claimed lead (${lead.websiteName || lead.source || "Pool"})`,
           by: user.name,
           at: claimTime,
         });
-        audit(db, user, "Claimed website lead: " + (lead.name || "lead"), lead.id);
+        audit(db, user, "Claimed lead: " + (lead.name || "lead"), lead.id);
+        await persist(db);
+        return reply(200, { ok: true, lead: leadForUser(lead, user) });
+      }
+      if (route.endsWith("/unclaim") && req.method === "POST") {
+        if (user.role !== "admin") fail(403, "Administrator access required");
+        const prevOwner = db.users.find((u) => u.id === lead.ownerId);
+        const unclaimTime = stamp(lead.updatedAt);
+        lead.ownerId = "";
+        lead.claimedAt = "";
+        lead.unclaimedPool = true;
+        lead.updatedAt = unclaimTime;
+        lead.activities.unshift({
+          id: crypto.randomUUID(),
+          type: "note",
+          text: prevOwner
+            ? `Unclaimed from ${prevOwner.name} — returned to pool`
+            : "Returned lead to unclaimed pool",
+          by: user.name,
+          at: unclaimTime,
+        });
+        audit(
+          db,
+          user,
+          `Unclaimed lead ${lead.name || "lead"}${prevOwner ? " from " + prevOwner.name : ""}`,
+          lead.id,
+        );
+        try {
+          await sendPushNotifications(db, lead, {
+            title: `🔓 Lead Available: ${lead.name || lead.company || "Lead"}`,
+            body: `${user.name} returned this lead to the unclaimed pool`,
+            tag: "unclaim:" + lead.id,
+            leadId: lead.id,
+            url: isWebsiteLead(lead) ? "/website-leads" : "/leads",
+          });
+        } catch {}
         await persist(db);
         return reply(200, { ok: true, lead: leadForUser(lead, user) });
       }
