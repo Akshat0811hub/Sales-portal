@@ -18,6 +18,7 @@ let state = {
   serviceFilter = "",
   websiteFilter = "",
   websiteSetupOpen = false,
+  hideUnclaimed = false,
   priorityFilter = "",
   ownerFilter = "",
   sortBy = "updated",
@@ -873,6 +874,7 @@ function login(message = "") {
   };
   query = stageFilter = serviceFilter = websiteFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
   websiteSetupOpen = false;
+  hideUnclaimed = false;
   sortBy = "updated";
   leadPage = 1;
   archived = false;
@@ -1137,6 +1139,7 @@ function filtered(forced = "", onlyWebsite = false) {
       (!activeService || l.service === activeService) &&
       (!priorityFilter || l.priority === priorityFilter) &&
       (!ownerFilter || l.ownerId === ownerFilter) &&
+      (!hideUnclaimed || Boolean(l.ownerId)) &&
       (!q ||
         `${l.name} ${l.company} ${l.email} ${l.phone} ${l.service || ""} ${l.source || ""} ${l.websiteName || ""} ${l.tags || ""} ${l.notes || ""} ${Object.values(l.customFields || {}).join(" ")}`
           .toLowerCase()
@@ -1175,10 +1178,15 @@ function leadCountHtml(leads, forced = "", onlyWebsite = false) {
   );
   const rec = leads.filter((l) => l.service === "Recruitment").length;
   const bgv = leads.filter((l) => l.service === "BGV").length;
+  const unclaimedCount = scopeLeads.filter((l) => !l.ownerId).length;
   const selectedOwnerName = ownerFilter ? owner(ownerFilter) : "";
   const heading = selectedOwnerName
     ? `Total leads for ${esc(selectedOwnerName)}: <strong>${leads.length}</strong>`
     : `Total ${onlyWebsite ? "website " : ""}leads: <strong>${leads.length}</strong>`;
+  const unclaimedToggle =
+    unclaimedCount > 0 || hideUnclaimed
+      ? `<button type="button" class="mini-btn owner-chip ${hideUnclaimed ? "active" : ""}" data-action="toggle-hide-unclaimed">${hideUnclaimed ? `✓ Unclaimed hidden (${unclaimedCount})` : `Hide unclaimed (${unclaimedCount})`}</button>`
+      : "";
   const ownerChips = admin
     ? `<div class="owner-chips"><button type="button" class="mini-btn owner-chip ${!ownerFilter ? "active" : ""}" data-owner-chip="">All (${scopeLeads.length})</button>${state.users
         .filter((u) => u.active || u.id === ownerFilter || scopeLeads.some((l) => l.ownerId === u.id))
@@ -1188,7 +1196,7 @@ function leadCountHtml(leads, forced = "", onlyWebsite = false) {
         })
         .join("")}</div>`
     : "";
-  return `<div class="lead-count-top"><span>${heading} <span class="sub small">(${archived ? "Archived" : "Active"} · Recruitment: ${rec} · BGV: ${bgv})</span></span></div>${ownerChips}`;
+  return `<div class="lead-count-top"><span>${heading} <span class="sub small">(${archived ? "Archived" : "Active"} · Recruitment: ${rec} · BGV: ${bgv})</span></span>${unclaimedToggle}</div>${ownerChips}`;
 }
 function refreshLeadList() {
   const forced = forcedService();
@@ -1263,10 +1271,24 @@ function table(leads, compact = false) {
   if (!compact && leadPage > totalPages) leadPage = totalPages;
   const start = compact ? 0 : (leadPage - 1) * PAGE_SIZE;
   const pageLeads = compact ? leads : leads.slice(start, start + PAGE_SIZE);
-  const pager =
-    !compact && leads.length > PAGE_SIZE
-      ? `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads</span><div class="actions"><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button><span class="small">Page ${leadPage} / ${totalPages}</span><button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button></div></div>`
-      : "";
+  let pager = "";
+  if (!compact && leads.length > PAGE_SIZE) {
+    const pageNums = [];
+    const addPage = (n) => {
+      if (n >= 1 && n <= totalPages && !pageNums.includes(n)) pageNums.push(n);
+    };
+    addPage(1);
+    for (let n = leadPage - 2; n <= leadPage + 2; n++) addPage(n);
+    addPage(totalPages);
+    pageNums.sort((a, b) => a - b);
+    const pageButtons = pageNums
+      .map((n, idx) => {
+        const gap = idx > 0 && n - pageNums[idx - 1] > 1 ? '<span class="sub small">…</span>' : "";
+        return `${gap}<button type="button" class="mini-btn page-num-btn ${n === leadPage ? "active" : ""}" data-lead-page="${n}">${n}</button>`;
+      })
+      .join("");
+    pager = `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads (Page ${leadPage} / ${totalPages})</span><div class="actions pager-controls"><button type="button" class="mini-btn" data-lead-page="1" ${leadPage <= 1 ? "disabled" : ""} title="First page">«</button><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button>${pageButtons}<button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button><button type="button" class="mini-btn" data-lead-page="${totalPages}" ${leadPage >= totalPages ? "disabled" : ""} title="Last page">»</button><span class="pager-jump"><input type="number" id="page-jump-input" class="page-jump-input" min="1" max="${totalPages}" value="${leadPage}" aria-label="Jump to page"><button type="button" class="mini-btn" data-action="jump-page" data-max-page="${totalPages}">Go</button></span></div></div>`;
+  }
   return `<div class="tablewrap"><table><thead><tr><th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
     .map((l) => {
       const tel = telHref(l.phone);
@@ -1494,6 +1516,19 @@ function bind() {
             } catch {}
             renderNotifPanel();
             break;
+          case "toggle-hide-unclaimed":
+            hideUnclaimed = !hideUnclaimed;
+            leadPage = 1;
+            refreshLeadList();
+            break;
+          case "jump-page": {
+            const inp = $("#page-jump-input");
+            const maxP = Math.max(1, Number(el.dataset.maxPage) || 1);
+            const targetP = Math.min(maxP, Math.max(1, Math.round(Number(inp?.value || 1))));
+            leadPage = targetP;
+            refreshLeadList();
+            break;
+          }
           case "toggle-wix-setup":
             websiteSetupOpen = !websiteSetupOpen;
             render();
@@ -1596,6 +1631,12 @@ function bind() {
     sortBy = e.target.value;
     leadPage = 1;
     refreshLeadList();
+  });
+  app.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target?.id === "page-jump-input") {
+      e.preventDefault();
+      app.querySelector('[data-action="jump-page"]')?.click();
+    }
   });
   $("#website-config-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();

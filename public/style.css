@@ -1702,6 +1702,27 @@ button.pw-toggle:hover,
   padding: 6px 10px;
   font-size: 12px;
 }
+.pager-controls {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.page-num-btn.active {
+  background: #244f40;
+  color: #fff;
+  border-color: #244f40;
+}
+.pager-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+.page-jump-input {
+  width: 64px;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-radius: 8px;
+}
 .sectiongap-bottom {
   margin-bottom: 18px;
 }
