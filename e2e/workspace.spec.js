@@ -688,5 +688,20 @@ test("Website Leads page isolates Wix submissions by website and triggers notifi
   await expect(page.locator(".home-web-panel")).toContainText("Test Website Lead");
   await expect(page.locator(".home-web-panel")).toContainText("Site Alpha");
 
+  // Log in as sales recruiter: previewing & closing with X does NOT claim; clicking Claim lead claims it
+  await page.locator('[data-action="logout"]').first().click();
+  await login(page, "sales@example.test", "/website-leads");
+  await page.locator("#lead-table").getByRole("button", { name: "Test Website Lead" }).click();
+  const previewDialog = page.getByRole("dialog");
+  await expect(previewDialog.locator("#claim-lead-btn")).toBeVisible();
+  await previewDialog.getByRole("button", { name: "Close dialog" }).click();
+  await expect(page.locator("#lead-table")).toContainText("Unclaimed");
+
+  await page.locator("#lead-table").getByRole("button", { name: "Test Website Lead" }).click();
+  await page.getByRole("dialog").locator("#claim-lead-btn").click();
+  await expect(page.locator("#toast")).toContainText("Lead claimed");
+  await page.getByRole("dialog").getByRole("button", { name: "Close dialog" }).click();
+  await expect(page.locator("#lead-table")).not.toContainText("Unclaimed");
+
   expect(errors).toEqual([]);
 });

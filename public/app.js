@@ -1066,7 +1066,7 @@ function overview() {
     });
   const unclaimedWebCount = webLeads.filter((l) => !l.ownerId).length;
   const homeWebSection = webLeads.length
-    ? `<section class="panel sectiongap home-web-panel"><div class="panelhead"><div><h2>🌐 Website leads ${unclaimedWebCount ? `<span class="pill claim-pill">🔓 ${unclaimedWebCount} unclaimed</span>` : ""}</h2><span class="sub small">New website form leads appear here automatically. ${admin ? "Unclaimed leads are visible to all recruiters until claimed." : "Click Claim & open to take ownership."}</span></div><button type="button" data-page="Website Leads" class="text-button small">View all (${webLeads.length}) ↗</button></div><div class="panelbody home-web-list">${webLeads
+    ? `<section class="panel sectiongap home-web-panel"><div class="panelhead"><div><h2>🌐 Website leads ${unclaimedWebCount ? `<span class="pill claim-pill">🔓 ${unclaimedWebCount} unclaimed</span>` : ""}</h2><span class="sub small">New website form leads appear here automatically. ${admin ? "Unclaimed leads are visible to all recruiters until claimed." : "Click View & claim to preview, then Claim lead inside to take ownership."}</span></div><button type="button" data-page="Website Leads" class="text-button small">View all (${webLeads.length}) ↗</button></div><div class="panelbody home-web-list">${webLeads
         .slice(0, 6)
         .map(
           (l) =>
@@ -1319,13 +1319,17 @@ function pipeline() {
       const total = admin
         ? leads.reduce((sum, l) => sum + (l.value || 0), 0)
         : 0;
-      return `<section class="column" data-drop-stage="${esc(s)}"><div class="columnhead"><span>${s}</span><span>${leads.length}${admin && total ? " · " + money(total) : ""}</span></div>${leads.map((l) => `<article class="card" draggable="${can("editLeads") ? "true" : "false"}" data-drag-lead="${l.id}"><div class="card-pills"><span class="pill ${l.priority}">${l.priority} priority</span>${l.service ? `<span class="pill">${esc(l.service)}</span>` : ""}</div><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(leadTitle(l))}</button></div><div class="sub small">${esc(l.company || l.phone || "Individual lead")}</div><div class="sub small card-created">Created ${esc(date(l.createdAt))}</div><div class="card-bottom">${admin ? `<strong>${money(l.value)}</strong>` : `<span class="sub small">${esc(owner(l.ownerId))}</span>`}<div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(leadTitle(l))}">${options(state.stages, l.stage)}</select></article>`).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
+      return `<section class="column" data-drop-stage="${esc(s)}"><div class="columnhead"><span>${s}</span><span>${leads.length}${admin && total ? " · " + money(total) : ""}</span></div>${leads.map((l) => {
+        const lockedPool = !l.ownerId && !admin && isPoolLead(l);
+        return `<article class="card" draggable="${can("editLeads") && !lockedPool ? "true" : "false"}" data-drag-lead="${l.id}"><div class="card-pills"><span class="pill ${l.priority}">${l.priority} priority</span>${l.service ? `<span class="pill">${esc(l.service)}</span>` : ""}${!l.ownerId ? '<span class="pill claim-pill">🔓 Unclaimed</span>' : ""}</div><div class="card-title"><button class="text-button" data-lead="${l.id}">${esc(leadTitle(l))}</button></div><div class="sub small">${esc(l.company || l.phone || "Individual lead")}</div><div class="sub small card-created">Created ${esc(date(l.createdAt))}</div><div class="card-bottom">${admin ? `<strong>${money(l.value)}</strong>` : `<span class="sub small">${esc(owner(l.ownerId))}</span>`}<div class="avatar" title="${esc(owner(l.ownerId))}">${initials(owner(l.ownerId))}</div></div><select data-stage="${l.id}" aria-label="Stage for ${esc(leadTitle(l))}" ${lockedPool ? "disabled" : ""}>${options(state.stages, l.stage)}</select></article>`;
+      }).join("") || empty("Open space", "Move a lead here to begin.")}</section>`;
     })
     .join("")}</div>`;
 }
 function followRow(l) {
+  const lockedPool = !l.ownerId && !isAdmin() && isPoolLead(l);
   const quickActions =
-    can("logActivities") || can("editLeads")
+    !lockedPool && (can("logActivities") || can("editLeads"))
       ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button>` : ""}</div>`
       : "";
   const title = leadTitle(l);
