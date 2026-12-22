@@ -319,19 +319,7 @@ const initials = (n) =>
   );
 const owner = (id) =>
   id ? state.users.find((u) => u.id === id)?.name || "Unassigned" : "Unclaimed (Pool)";
-async function claimAndOpenLead(id) {
-  const l = state.leads.find((x) => x.id === id);
-  if (l && !l.ownerId && isPoolLead(l) && !isAdmin()) {
-    try {
-      await api("/leads/" + id + "/claim", "POST", {});
-      await refresh();
-      toast("Lead claimed & assigned to you");
-    } catch (err) {
-      toast(err.message);
-      await refresh();
-      return;
-    }
-  }
+function claimAndOpenLead(id) {
   openLead(id);
 }
 const active = () => state.leads.filter((l) => !l.archived);
@@ -534,7 +522,7 @@ function showAlertBanner(item) {
   const l = item.lead;
   const isWeb = item.kind === "website";
   const claimBtnText =
-    isWeb && !l.ownerId && !isAdmin() ? "🔓 Claim & open" : "Open lead";
+    isWeb && !l.ownerId && !isAdmin() ? "View & claim" : "Open lead";
   banner.innerHTML = isWeb
     ? `<div class="alert-banner-top"><div><div class="eyebrow">🌐 New website lead · ${esc(item.websiteName)}</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.phone || l.email || l.service || "Website form")} · ${esc(date(l.createdAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">${claimBtnText}</button></div>`
     : `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
@@ -1082,7 +1070,7 @@ function overview() {
         .slice(0, 6)
         .map(
           (l) =>
-            `<div class="home-web-row"><div class="home-web-main"><div class="home-web-title"><strong>${esc(leadTitle(l))}</strong><span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>${!l.ownerId ? '<span class="pill claim-pill">🔓 Unclaimed</span>' : `<span class="pill">${esc(owner(l.ownerId))}</span>`}</div><div class="sub small">${esc(l.company || l.phone || l.email || "Website form")}${l.phone && l.company ? " · " + esc(l.phone) : ""} · ${esc(date(l.createdAt))}</div></div><button type="button" class="mini-btn ${!l.ownerId && !admin ? "primary-mini" : ""}" data-lead="${l.id}">${!l.ownerId && !admin ? "🔓 Claim & open" : "Open lead"}</button></div>`,
+            `<div class="home-web-row"><div class="home-web-main"><div class="home-web-title"><strong>${esc(leadTitle(l))}</strong><span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>${!l.ownerId ? '<span class="pill claim-pill">🔓 Unclaimed</span>' : `<span class="pill">${esc(owner(l.ownerId))}</span>`}</div><div class="sub small">${esc(l.company || l.phone || l.email || "Website form")}${l.phone && l.company ? " · " + esc(l.phone) : ""} · ${esc(date(l.createdAt))}</div></div><button type="button" class="mini-btn ${!l.ownerId && !admin ? "primary-mini" : ""}" data-lead="${l.id}">${!l.ownerId && !admin ? "View & claim" : "Open lead"}</button></div>`,
         )
         .join("")}</div></section>`
     : "";
@@ -1310,7 +1298,7 @@ function table(leads, compact = false) {
         admin && l.ownerId && (isPoolLead(l) || l.claimedAt)
           ? ` <button type="button" class="mini-btn" data-unclaim="${l.id}" title="Return lead to unclaimed pool">🔓 Unclaim</button>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><div class="actions"><button data-lead="${l.id}">${!l.ownerId && !admin && isPoolLead(l) ? "Claim & open" : can("editLeads") ? "Edit lead" : "View lead"}</button>${unclaimBtn}</div></td></tr>`;
+      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><div class="actions"><button data-lead="${l.id}">${!l.ownerId && !admin && isPoolLead(l) ? "View & claim" : can("editLeads") ? "Edit lead" : "View lead"}</button>${unclaimBtn}</div></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -2330,8 +2318,12 @@ function openLead(id, prefill = null) {
   const addFieldBox = canModifyLead
     ? `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="customize-fields-btn">⚙ Customize fields</button></div><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="new-cf-required"> Mandatory</label><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
+  const isUnclaimedForRecruiter = Boolean(id && !l.ownerId && isPoolLead(l) && !admin);
+  const claimBanner = isUnclaimedForRecruiter
+    ? `<div class="claim-banner" id="claim-banner"><div><strong>🔓 Unclaimed Lead</strong><div class="sub small">Previewing lead — click <strong>Claim lead</strong> to assign it to yourself. Closing with ✕ leaves it unclaimed.</div></div><button type="button" class="primary" id="claim-lead-btn">🔓 Claim lead</button></div>`
+    : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${metaStrip}${wonDetailsSummary}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderSelect("source", `<option value="">Select source</option>${options(["Website", "WhatsApp", "LinkedIn", "Cold Call", "Email", "Follow-up"], l.source === "Inbound Email" ? "Email" : l.source || "")}`)}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${claimBanner}${metaStrip}${wonDetailsSummary}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderSelect("source", `<option value="">Select source</option>${options(["Website", "WhatsApp", "LinkedIn", "Cold Call", "Email", "Follow-up"], l.source === "Inbound Email" ? "Email" : l.source || "")}`)}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
       admin
         ? renderSelect(
             "ownerId",
@@ -2513,22 +2505,36 @@ function openLead(id, prefill = null) {
     ?.addEventListener("input", checkDuplicate);
   checkDuplicate();
 
-  if (id && !can("editLeads"))
+  if (isUnclaimedForRecruiter || (id && !can("editLeads")))
     modal
       .querySelectorAll(
-        "#lead-form input, #lead-form select, #lead-form textarea, #lead-form button.primary",
+        "#lead-form input, #lead-form select, #lead-form textarea, #lead-form button.primary, #fu-rem-chips button, #fu-rem-add-btn",
       )
       .forEach((el) => (el.disabled = true));
-  if (!can("archiveLeads")) {
+  if (isUnclaimedForRecruiter || !can("archiveLeads")) {
     if ($("#archive")) $("#archive").disabled = true;
     if ($("#delete-lead")) $("#delete-lead").disabled = true;
   }
-  if (!can("logActivities"))
+  if (isUnclaimedForRecruiter || !can("logActivities"))
     modal
       .querySelectorAll(
         "#activity-form input, #activity-form select, #activity-form button",
       )
       .forEach((el) => (el.disabled = true));
+  $("#claim-lead-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api("/leads/" + id + "/claim", "POST", {});
+      await refresh();
+      openLead(id);
+      toast("Lead claimed & assigned to you");
+    } catch (err) {
+      toast(err.message);
+      modal.close();
+      await refresh();
+    }
+  });
   $("#lead-form").onsubmit = async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button.primary");
