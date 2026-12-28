@@ -58,6 +58,9 @@ async function ensureServiceWorkerAndPush() {
       navigator.serviceWorker.addEventListener("message", (ev) => {
         if (ev.data?.type === "OPEN_LEAD" && ev.data.leadId && state.user) {
           claimAndOpenLead(ev.data.leadId);
+        } else if (ev.data?.type === "OPEN_PAGE" && ev.data.url && state.user) {
+          const targetPage = CRM_ROUTES.pageFor(ev.data.url);
+          if (targetPage) navigate(targetPage);
         }
       });
     }
@@ -87,7 +90,7 @@ async function ensureServiceWorkerAndPush() {
     }
   } catch {}
 }
-async function showDesktopAlert(title, body, tag, leadId = "") {
+async function showDesktopAlert(title, body, tag, leadId = "", url = "/website-leads") {
   if (typeof Notification === "undefined" || Notification.permission !== "granted")
     return;
   const opts = {
@@ -97,7 +100,7 @@ async function showDesktopAlert(title, body, tag, leadId = "") {
     badge: "/favicon.svg",
     requireInteraction: true,
     renotify: true,
-    data: { leadId, url: "/website-leads" },
+    data: { leadId, url: url || "/website-leads" },
   };
   try {
     if (swRegistration || ("serviceWorker" in navigator && navigator.serviceWorker.controller)) {
@@ -470,25 +473,51 @@ function notifItems() {
       key,
     });
   }
-  const websiteAlerts = state.leads
-    .filter((l) => !l.archived && isWebsiteLead(l))
-    .map((l) => {
-      const t = Date.parse(l.createdAt || l.updatedAt) || 0;
-      const key = "web:" + l.id;
-      return {
-        kind: "website",
-        lead: l,
-        leadId: l.id,
-        timeMs: t,
-        websiteName: l.websiteName || "Website",
-        statusText: l.websiteName || "Website",
-        unread: !ack.has(key),
-        key,
-      };
-    })
-    .filter((x) => x.timeMs >= webCutoff)
-    .sort((a, b) => b.timeMs - a.timeMs)
-    .slice(0, 15);
+  const rawWebLeads = state.leads.filter((l) => !l.archived && isWebsiteLead(l));
+  const bulkGroups = new Map();
+  const websiteAlerts = [];
+  for (const l of rawWebLeads) {
+    if (l.bulkBatchId) {
+      const t = Date.parse(l.updatedAt || l.createdAt) || 0;
+      if (t < webCutoff) continue;
+      const existing = bulkGroups.get(l.bulkBatchId);
+      if (existing) {
+        existing.bulkCount++;
+        if (t > existing.timeMs) existing.timeMs = t;
+      } else {
+        bulkGroups.set(l.bulkBatchId, {
+          kind: "website",
+          lead: l,
+          leadId: l.id,
+          timeMs: t,
+          websiteName: l.websiteName || "Website",
+          statusText: l.websiteName || "Website",
+          bulkCount: 1,
+          bulkBatchId: l.bulkBatchId,
+          key: "web-bulk:" + l.bulkBatchId,
+          unread: !ack.has("web-bulk:" + l.bulkBatchId),
+        });
+      }
+      continue;
+    }
+    const t = Date.parse(l.createdAt || l.updatedAt) || 0;
+    if (t < webCutoff) continue;
+    const key = "web:" + l.id;
+    websiteAlerts.push({
+      kind: "website",
+      lead: l,
+      leadId: l.id,
+      timeMs: t,
+      websiteName: l.websiteName || "Website",
+      statusText: l.websiteName || "Website",
+      bulkCount: 0,
+      unread: !ack.has(key),
+      key,
+    });
+  }
+  for (const grp of bulkGroups.values()) websiteAlerts.push(grp);
+  websiteAlerts.sort((a, b) => b.timeMs - a.timeMs);
+  if (websiteAlerts.length > 15) websiteAlerts.length = 15;
   const due = items
     .filter((x) => x.bucket === "due")
     .sort((a, b) => b.timeMs - a.timeMs);
@@ -520,6 +549,31 @@ function hideAlertBanner() {
 function showAlertBanner(item) {
   const banner = $("#alert-banner");
   if (!banner || !state.user) return;
+  const ackKeys = Array.isArray(item.keys) && item.keys.length ? item.keys : [item.key];
+  const ackAll = () => {
+    const ack = readNotifSet("orbit_notif_ack");
+    for (const k of ackKeys) ack.add(k);
+    writeNotifSet("orbit_notif_ack", ack);
+  };
+  if (item.groupCount > 1 || item.bulkCount > 1) {
+    const count = item.groupCount || item.bulkCount;
+    const isWeb = item.kind === "website";
+    const targetPage = isWeb ? "Website Leads" : "Follow-ups";
+    banner.innerHTML = `<div class="alert-banner-top"><div><div class="eyebrow">${isWeb ? `🌐 ${count} New website leads` : `⏰ ${count} Follow-up reminders`}</div><strong>${isWeb ? `${count} new website leads added (${esc(item.websiteName || "Website")})` : `${count} follow-ups need your attention`}</strong><div class="small">${esc(item.summaryText || (isWeb ? "Open Website Leads to review & claim" : "Open Follow-ups to view all"))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open ${targetPage}</button></div>`;
+    banner.hidden = false;
+    $("#alert-banner-close").onclick = () => {
+      ackAll();
+      hideAlertBanner();
+      updateNotifUI();
+    };
+    $("#alert-banner-open").onclick = () => {
+      ackAll();
+      hideAlertBanner();
+      navigate(targetPage);
+      updateNotifUI();
+    };
+    return;
+  }
   const l = item.lead;
   const isWeb = item.kind === "website";
   const claimBtnText =
@@ -529,16 +583,12 @@ function showAlertBanner(item) {
     : `<div class="alert-banner-top"><div><div class="eyebrow">${esc(item.statusText)} · Follow-up reminder</div><strong>${esc(leadTitle(l))}</strong><div class="small">${esc(l.company || l.service || "Lead")} · ${esc(date(l.followUpAt))}</div></div><button type="button" class="alert-banner-close" id="alert-banner-close" aria-label="Dismiss reminder">✕</button></div><div class="alert-banner-actions"><button type="button" class="alert-banner-open" id="alert-banner-open">Open lead</button>${can("logActivities") ? '<button type="button" class="alert-banner-done" id="alert-banner-done">✓ Done</button>' : ""}</div>`;
   banner.hidden = false;
   $("#alert-banner-close").onclick = () => {
-    const ack = readNotifSet("orbit_notif_ack");
-    ack.add(item.key);
-    writeNotifSet("orbit_notif_ack", ack);
+    ackAll();
     hideAlertBanner();
     updateNotifUI();
   };
   $("#alert-banner-open").onclick = () => {
-    const ack = readNotifSet("orbit_notif_ack");
-    ack.add(item.key);
-    writeNotifSet("orbit_notif_ack", ack);
+    ackAll();
     hideAlertBanner();
     claimAndOpenLead(l.id);
     updateNotifUI();
@@ -579,11 +629,12 @@ function renderNotifPanel() {
         ? `<span class="pill mfa-on">Desktop alerts: On</span><button type="button" class="mini-btn" data-action="test-desktop-alert" title="Send a test Windows desktop popup">⚡ Test alert</button>`
         : `<span class="sub small">Desktop alerts blocked in browser</span>`;
   const webSection = websiteAlerts.length
-    ? `<div class="notif-group">🌐 New website leads (${websiteAlerts.length})</div>${websiteAlerts
+    ? `<div class="notif-group">🌐 New website leads (${websiteAlerts.reduce((s, x) => s + (x.bulkCount || 1), 0)})</div>${websiteAlerts
         .slice(0, 6)
-        .map(
-          (x) =>
-            `<div class="notif-item ${x.unread ? "unread" : ""}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(leadTitle(x.lead))}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.phone || x.lead.email || "Website form")}</div><div class="notif-item-meta"><span class="pill website-pill">🌐 ${esc(x.websiteName)}</span><span class="sub small">${esc(date(x.lead.createdAt))}</span></div></div></div>`,
+        .map((x) =>
+          x.bulkCount > 1
+            ? `<div class="notif-item ${x.unread ? "unread" : ""}"><div class="notif-item-main"><button type="button" class="text-button" data-page="Website Leads"><strong>${x.bulkCount} bulk website leads added</strong></button><div class="notif-item-meta"><span class="pill website-pill">🌐 ${esc(x.websiteName)}</span><span class="sub small">${esc(date(x.timeMs))}</span></div></div></div>`
+            : `<div class="notif-item ${x.unread ? "unread" : ""}"><div class="notif-item-main"><button type="button" class="text-button" data-lead="${x.leadId}"><strong>${esc(leadTitle(x.lead))}</strong></button><div class="sub small">${esc(x.lead.company || x.lead.phone || x.lead.email || "Website form")}</div><div class="notif-item-meta"><span class="pill website-pill">🌐 ${esc(x.websiteName)}</span><span class="sub small">${esc(date(x.lead.createdAt))}</span></div></div></div>`,
         )
         .join("")}`
     : "";
@@ -627,44 +678,101 @@ function checkFollowUpAlerts(initialLoad = false) {
   const { urgent, websiteAlerts } = notifItems();
   const ack = readNotifSet("orbit_notif_ack");
   const fired = readNotifSet("orbit_notif_fired");
-  const newlyFiredList = [];
-  let pendingPopup = null;
+  const newlyFiredWeb = [];
+  const newlyFiredFu = [];
+  const pendingWeb = [];
+  const pendingFu = [];
   for (const item of websiteAlerts) {
     if (ack.has(item.key)) continue;
-    if (!item.lead.ownerId && !pendingPopup) pendingPopup = item;
+    if (!item.lead.ownerId && now - item.timeMs <= 2 * 3600000)
+      pendingWeb.push(item);
     if (fired.has(item.key)) continue;
     const isOldOnLoad = initialLoad && now - item.timeMs > 2 * 3600000;
     fired.add(item.key);
-    if (!isOldOnLoad) newlyFiredList.push(item);
+    if (!isOldOnLoad) newlyFiredWeb.push(item);
   }
   for (const item of urgent) {
     if (ack.has(item.key)) continue;
-    if (!pendingPopup) pendingPopup = item;
+    pendingFu.push(item);
     if (fired.has(item.key)) continue;
     const isAncientOverdue = initialLoad && now - item.timeMs > 2 * 3600000;
     fired.add(item.key);
-    if (!isAncientOverdue) newlyFiredList.push(item);
+    if (!isAncientOverdue) newlyFiredFu.push(item);
   }
   writeNotifSet("orbit_notif_fired", fired);
   updateNotifUI();
-  if (newlyFiredList.length) {
-    showAlertBanner(newlyFiredList[0]);
+
+  const summarizeWeb = (list) => {
+    if (!list.length) return null;
+    const total = list.reduce((s, x) => s + (x.bulkCount || 1), 0);
+    if (list.length === 1 && !(list[0].bulkCount > 1)) return list[0];
+    return {
+      kind: "website",
+      groupCount: total,
+      websiteName: list[0].websiteName,
+      summaryText: `${leadTitle(list[0].lead)}${total > 1 ? ` & ${total - 1} more` : ""}`,
+      keys: list.map((x) => x.key),
+      key: list[0].key,
+    };
+  };
+  const summarizeFu = (list) => {
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    return {
+      kind: "followup",
+      groupCount: list.length,
+      summaryText: `${leadTitle(list[0].lead)} & ${list.length - 1} more due/upcoming`,
+      keys: list.map((x) => x.key),
+      key: list[0].key,
+    };
+  };
+
+  const webAlert = summarizeWeb(newlyFiredWeb);
+  const fuAlert = summarizeFu(newlyFiredFu);
+  if (webAlert || fuAlert) {
+    showAlertBanner(webAlert || fuAlert);
     playNotifChime();
-    for (const item of newlyFiredList.slice(0, 3)) {
-      const isWeb = item.kind === "website";
-      showDesktopAlert(
-        isWeb
-          ? `🌐 New Website Lead · ${item.websiteName}`
-          : `⏰ Orbit Follow-up (${item.statusText})`,
-        isWeb
-          ? `${leadTitle(item.lead)}${item.lead.company ? " · " + item.lead.company : ""}${item.lead.phone ? " · " + item.lead.phone : ""}`
-          : `${leadTitle(item.lead)}${item.lead.company ? " · " + item.lead.company : ""} — ${date(item.lead.followUpAt)}`,
-        item.key,
-        item.leadId,
-      );
+    if (webAlert) {
+      if (webAlert.groupCount > 1) {
+        showDesktopAlert(
+          `🌐 ${webAlert.groupCount} New Website Leads Added`,
+          webAlert.summaryText,
+          "web-batch-" + Math.floor(now / 15000),
+          "",
+          "/website-leads",
+        );
+      } else {
+        showDesktopAlert(
+          `🌐 New Website Lead · ${webAlert.websiteName}`,
+          `${leadTitle(webAlert.lead)}${webAlert.lead.company ? " · " + webAlert.lead.company : ""}${webAlert.lead.phone ? " · " + webAlert.lead.phone : ""}`,
+          webAlert.key,
+          webAlert.leadId,
+          "/website-leads",
+        );
+      }
     }
-  } else if (pendingPopup) {
-    showAlertBanner(pendingPopup);
+    if (fuAlert) {
+      if (fuAlert.groupCount > 1) {
+        showDesktopAlert(
+          `⏰ ${fuAlert.groupCount} Follow-up Reminders`,
+          fuAlert.summaryText,
+          "fu-batch-" + Math.floor(now / 15000),
+          "",
+          "/follow-ups",
+        );
+      } else {
+        showDesktopAlert(
+          `⏰ Orbit Follow-up (${fuAlert.statusText})`,
+          `${leadTitle(fuAlert.lead)}${fuAlert.lead.company ? " · " + fuAlert.lead.company : ""} — ${date(fuAlert.lead.followUpAt)}`,
+          fuAlert.key,
+          fuAlert.leadId,
+          "/follow-ups",
+        );
+      }
+    }
+  } else {
+    const pendingBanner = summarizeWeb(pendingWeb) || summarizeFu(pendingFu);
+    if (pendingBanner) showAlertBanner(pendingBanner);
   }
 }
 function stopNotifTimers() {

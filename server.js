@@ -2078,6 +2078,7 @@ const handler = async (req, res) => {
       const { config: siteCfg } = ensureWebsiteConfig(db);
       const defaultSiteHint = text(b.websiteId || b.websiteName || "", 80);
       const defaultUnclaimed = Boolean(b.unclaimed);
+      const bulkBatchId = crypto.randomUUID();
       const created = [];
       let skipped = 0;
       let skippedPersonal = 0;
@@ -2138,6 +2139,7 @@ const handler = async (req, res) => {
         );
         cursorTime = stamp(cursorTime);
         lead.updatedAt = cursorTime;
+        lead.bulkBatchId = bulkBatchId;
         lead.activities.unshift({
           id: crypto.randomUUID(),
           type: "created",
@@ -2150,8 +2152,21 @@ const handler = async (req, res) => {
         created.push(lead);
       }
       for (let i = created.length - 1; i >= 0; i--) db.leads.unshift(created[i]);
-      if (created.length)
+      if (created.length) {
         audit(db, user, `Imported ${created.length} leads via CSV`);
+        const poolSample = created.find((l) => isWebsiteLead(l) || l.unclaimedPool);
+        if (poolSample) {
+          try {
+            await sendPushNotifications(db, poolSample, {
+              title: `🌐 Bulk Import: ${created.length} lead${created.length === 1 ? "" : "s"} added`,
+              body: `${poolSample.websiteName ? poolSample.websiteName + " · " : ""}Click to open Website Leads`,
+              tag: "bulk:" + bulkBatchId,
+              leadId: "",
+              url: "/website-leads",
+            });
+          } catch {}
+        }
+      }
       await persist(db);
       return reply(201, {
         created: created.length,

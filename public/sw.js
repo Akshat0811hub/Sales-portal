@@ -45,6 +45,7 @@ self.addEventListener("notificationclick", (event) => {
           if ("focus" in client) {
             client.focus();
             if (leadId) client.postMessage({ type: "OPEN_LEAD", leadId });
+            else if (data.url) client.postMessage({ type: "OPEN_PAGE", url: data.url });
             return;
           }
         }
