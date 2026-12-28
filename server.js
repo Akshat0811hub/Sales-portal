@@ -579,20 +579,24 @@ const normLeadPhone = (p) => {
   const d = String(p || "").replace(/\D/g, "");
   return d.length >= 7 ? d.slice(-10) : d;
 };
-function leadIdentityKey(l) {
+function leadDuplicateKeys(l) {
   const n = normLeadName(l?.name || l?.company);
   const e = normLeadEmail(l?.email);
   const p = normLeadPhone(l?.phone);
-  const filled = (n ? 1 : 0) + (e ? 1 : 0) + (p ? 1 : 0);
-  if (filled < 2 || (!e && !p)) return "";
-  return `${n}|${e}|${p}`;
+  const keys = [];
+  if (e) keys.push(`email:${e}`);
+  if (n && p) keys.push(`np:${n}|${p}`);
+  return keys;
 }
 function findExactDuplicateLead(db, candidate, excludeId = "") {
-  const key = leadIdentityKey(candidate);
-  if (!key) return null;
+  const keys = new Set(leadDuplicateKeys(candidate));
+  if (!keys.size) return null;
   return (
     db.leads.find(
-      (l) => !l.archived && l.id !== excludeId && leadIdentityKey(l) === key,
+      (l) =>
+        !l.archived &&
+        l.id !== excludeId &&
+        leadDuplicateKeys(l).some((k) => keys.has(k)),
     ) || null
   );
 }
@@ -2121,7 +2125,9 @@ const handler = async (req, res) => {
         db.leads.map((l) => normPhone(l.phone)).filter(Boolean),
       );
       const seenIdentityKeys = new Set(
-        db.leads.filter((l) => !l.archived).map(leadIdentityKey).filter(Boolean),
+        db.leads
+          .filter((l) => !l.archived)
+          .flatMap(leadDuplicateKeys),
       );
       const { config: siteCfg } = ensureWebsiteConfig(db);
       const defaultSiteHint = text(b.websiteId || b.websiteName || "", 80);
@@ -2136,7 +2142,7 @@ const handler = async (req, res) => {
           fail(400, "Each imported lead must be an object");
         const candidateEmail = text(item.email).toLowerCase();
         const candidatePhone = normPhone(item.phone);
-        const candidateKey = leadIdentityKey(item);
+        const candidateKeys = leadDuplicateKeys(item);
         const siteHint = text(
           item.websiteId || item.websiteName || defaultSiteHint,
           80,
@@ -2151,7 +2157,7 @@ const handler = async (req, res) => {
           continue;
         }
         if (
-          (candidateKey && seenIdentityKeys.has(candidateKey)) ||
+          candidateKeys.some((k) => seenIdentityKeys.has(k)) ||
           (skipDuplicates &&
             ((candidateEmail && seenEmails.has(candidateEmail)) ||
               (candidatePhone && seenPhones.has(candidatePhone))))
@@ -2199,7 +2205,7 @@ const handler = async (req, res) => {
         });
         if (candidateEmail) seenEmails.add(candidateEmail);
         if (candidatePhone) seenPhones.add(candidatePhone);
-        if (candidateKey) seenIdentityKeys.add(candidateKey);
+        for (const k of candidateKeys) seenIdentityKeys.add(k);
         created.push(lead);
       }
       for (let i = created.length - 1; i >= 0; i--) db.leads.unshift(created[i]);

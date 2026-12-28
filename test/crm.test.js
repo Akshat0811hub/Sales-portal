@@ -1968,5 +1968,30 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
     rec1Cookie,
   );
   assert.equal(compDup.status, 409);
+
+  // Same email with slightly different name OR same name+phone with different email is also blocked
+  const emailDup = await request(
+    "/leads",
+    "POST",
+    { name: "Florence HR", company: "Florence", email: "hr@fmanpower.com", phone: "" },
+    rec1Cookie,
+  );
+  assert.equal(emailDup.status, 409);
   await request(`/leads/${compLead.data.lead.id}`, "DELETE", {}, rec1Cookie);
+
+  const npLead = await request(
+    "/leads",
+    "POST",
+    { name: "Same Phone Person", email: "one@company.in", phone: "9811188888" },
+    rec1Cookie,
+  );
+  assert.equal(npLead.status, 201);
+  const npDup = await request(
+    "/leads",
+    "POST",
+    { name: "same phone person", email: "two@company.in", phone: "+91 98111 88888" },
+    rec1Cookie,
+  );
+  assert.equal(npDup.status, 409);
+  await request(`/leads/${npLead.data.lead.id}`, "DELETE", {}, rec1Cookie);
 });
