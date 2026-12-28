@@ -572,6 +572,30 @@ function matchWebsite(cfg, hint, referer = "") {
 }
 const isWebsiteLead = (l) =>
   Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
+const normLeadName = (n) =>
+  String(n || "").trim().toLowerCase().replace(/\s+/g, " ");
+const normLeadEmail = (e) => String(e || "").trim().toLowerCase();
+const normLeadPhone = (p) => {
+  const d = String(p || "").replace(/\D/g, "");
+  return d.length >= 7 ? d.slice(-10) : d;
+};
+function leadIdentityKey(l) {
+  const n = normLeadName(l?.name);
+  const e = normLeadEmail(l?.email);
+  const p = normLeadPhone(l?.phone);
+  const filled = (n ? 1 : 0) + (e ? 1 : 0) + (p ? 1 : 0);
+  if (filled < 2 || (!e && !p)) return "";
+  return `${n}|${e}|${p}`;
+}
+function findExactDuplicateLead(db, candidate, excludeId = "") {
+  const key = leadIdentityKey(candidate);
+  if (!key) return null;
+  return (
+    db.leads.find(
+      (l) => !l.archived && l.id !== excludeId && leadIdentityKey(l) === key,
+    ) || null
+  );
+}
 function createWebsiteLead(db, website, parsed, actorLabel = "Website Form") {
   const explicitOwner = website.defaultOwnerId
     ? db.users.find((u) => u.active && u.id === website.defaultOwnerId)
@@ -1182,6 +1206,27 @@ const handler = async (req, res) => {
         siteHint,
         String(req.headers.referer || req.headers.origin || ""),
       );
+      const existingDup = findExactDuplicateLead(db, parsed);
+      if (existingDup) {
+        const at = stamp(existingDup.updatedAt);
+        existingDup.updatedAt = at;
+        existingDup.activities.unshift({
+          id: crypto.randomUUID(),
+          type: "note",
+          text: `Re-submitted website form on ${website.name} (duplicate prevented)`,
+          by: "Wix / Website",
+          at,
+        });
+        await persist(db);
+        return reply(200, {
+          ok: true,
+          duplicate: true,
+          id: existingDup.id,
+          name: existingDup.name,
+          websiteId: existingDup.websiteId || website.id,
+          websiteName: existingDup.websiteName || website.name,
+        });
+      }
       const lead = createWebsiteLead(db, website, parsed, "Wix / Website");
       try {
         await sendPushNotifications(db, lead);
@@ -2075,6 +2120,9 @@ const handler = async (req, res) => {
       const seenPhones = new Set(
         db.leads.map((l) => normPhone(l.phone)).filter(Boolean),
       );
+      const seenIdentityKeys = new Set(
+        db.leads.filter((l) => !l.archived).map(leadIdentityKey).filter(Boolean),
+      );
       const { config: siteCfg } = ensureWebsiteConfig(db);
       const defaultSiteHint = text(b.websiteId || b.websiteName || "", 80);
       const defaultUnclaimed = Boolean(b.unclaimed);
@@ -2088,6 +2136,7 @@ const handler = async (req, res) => {
           fail(400, "Each imported lead must be an object");
         const candidateEmail = text(item.email).toLowerCase();
         const candidatePhone = normPhone(item.phone);
+        const candidateKey = leadIdentityKey(item);
         const siteHint = text(
           item.websiteId || item.websiteName || defaultSiteHint,
           80,
@@ -2102,9 +2151,10 @@ const handler = async (req, res) => {
           continue;
         }
         if (
-          skipDuplicates &&
-          ((candidateEmail && seenEmails.has(candidateEmail)) ||
-            (candidatePhone && seenPhones.has(candidatePhone)))
+          (candidateKey && seenIdentityKeys.has(candidateKey)) ||
+          (skipDuplicates &&
+            ((candidateEmail && seenEmails.has(candidateEmail)) ||
+              (candidatePhone && seenPhones.has(candidatePhone))))
         ) {
           skipped++;
           continue;
@@ -2149,6 +2199,7 @@ const handler = async (req, res) => {
         });
         if (candidateEmail) seenEmails.add(candidateEmail);
         if (candidatePhone) seenPhones.add(candidatePhone);
+        if (candidateKey) seenIdentityKeys.add(candidateKey);
         created.push(lead);
       }
       for (let i = created.length - 1; i >= 0; i--) db.leads.unshift(created[i]);
@@ -2194,6 +2245,11 @@ const handler = async (req, res) => {
           },
           db,
           user,
+        );
+      if (findExactDuplicateLead(db, lead))
+        fail(
+          409,
+          "Duplicate lead: a lead with the same name, email, and phone already exists",
         );
       lead.updatedAt = stamp();
       lead.activities.unshift({

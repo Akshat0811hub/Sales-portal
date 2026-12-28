@@ -1907,4 +1907,49 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   );
   assert.equal(completedRem.status, 200);
   assert.deepEqual(completedRem.data.lead.followUpReminders, []);
+
+  // Duplicate prevention: exact same (name, email, phone) cannot be created twice via POST /leads, /leads/bulk, or /webhooks/website
+  const origLead = await request(
+    "/leads",
+    "POST",
+    { name: "Dup Person", email: "dup@company.in", phone: "+91 98111 99999" },
+    rec1Cookie,
+  );
+  assert.equal(origLead.status, 201);
+  const dupManual = await request(
+    "/leads",
+    "POST",
+    { name: "  dup   person ", email: "DUP@company.in", phone: "9811199999" },
+    rec1Cookie,
+  );
+  assert.equal(dupManual.status, 409);
+  const dupBulk = await request(
+    "/leads/bulk",
+    "POST",
+    {
+      skipDuplicates: false,
+      leads: [{ name: "Dup Person", email: "dup@company.in", phone: "9811199999" }],
+    },
+    rec1Cookie,
+  );
+  assert.equal(dupBulk.status, 201);
+  assert.equal(dupBulk.data.created, 0);
+  assert.equal(dupBulk.data.skipped, 1);
+  const dupHook = await request(
+    `/webhooks/website?site=site_1&token=${encodeURIComponent(newSecret)}`,
+    "POST",
+    { fullName: "Dup Person", email: "dup@company.in", phone: "9811199999" },
+  );
+  assert.equal(dupHook.status, 200);
+  assert.equal(dupHook.data.duplicate, true);
+  assert.equal(dupHook.data.id, origLead.data.lead.id);
+
+  // Recruiter can delete their own lead
+  const delOwn = await request(
+    `/leads/${origLead.data.lead.id}`,
+    "DELETE",
+    {},
+    rec1Cookie,
+  );
+  assert.equal(delOwn.status, 200);
 });
