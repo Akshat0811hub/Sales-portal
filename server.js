@@ -580,7 +580,7 @@ const normLeadPhone = (p) => {
   return d.length >= 7 ? d.slice(-10) : d;
 };
 function leadIdentityKey(l) {
-  const n = normLeadName(l?.name);
+  const n = normLeadName(l?.name || l?.company);
   const e = normLeadEmail(l?.email);
   const p = normLeadPhone(l?.phone);
   const filled = (n ? 1 : 0) + (e ? 1 : 0) + (p ? 1 : 0);

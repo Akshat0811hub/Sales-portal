@@ -1952,4 +1952,21 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
     rec1Cookie,
   );
   assert.equal(delOwn.status, 200);
+
+  // Duplicate prevention when contact person (name) is empty and company + email match
+  const compLead = await request(
+    "/leads",
+    "POST",
+    { name: "", company: "Florence Manpower", email: "hr@fmanpower.com", phone: "" },
+    rec1Cookie,
+  );
+  assert.equal(compLead.status, 201);
+  const compDup = await request(
+    "/leads",
+    "POST",
+    { name: "", company: "Florence Manpower", email: "HR@fmanpower.com", phone: "" },
+    rec1Cookie,
+  );
+  assert.equal(compDup.status, 409);
+  await request(`/leads/${compLead.data.lead.id}`, "DELETE", {}, rec1Cookie);
 });
