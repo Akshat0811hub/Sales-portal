@@ -25,7 +25,8 @@ let state = {
   leadPage = 1,
   archived = false,
   pipelineQuery = "",
-  pipelineOwner = "";
+  pipelineOwner = "",
+  followUpScope = "all";
 const isWebsiteLead = (l) =>
   Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
 const isPoolLead = (l) => isWebsiteLead(l) || Boolean(l?.unclaimedPool);
@@ -864,6 +865,7 @@ function login(message = "") {
   query = stageFilter = serviceFilter = websiteFilter = priorityFilter = ownerFilter = pipelineQuery = pipelineOwner = "";
   websiteSetupOpen = false;
   hideUnclaimed = false;
+  followUpScope = "all";
   sortBy = "updated";
   leadPage = 1;
   archived = false;
@@ -1331,16 +1333,31 @@ function followRow(l) {
   const quickActions =
     !lockedPool && (can("logActivities") || can("editLeads"))
       ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button>` : ""}</div>`
-      : "";
+      : lockedPool
+        ? `<div class="follow-actions"><button type="button" class="mini-btn primary-mini" data-lead="${l.id}">View &amp; claim</button></div>`
+        : "";
   const title = leadTitle(l);
-  return `<div class="follow-row"><div class="avatar">${initials(title)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub">${esc(l.company || l.service || "Follow-up scheduled")} · ${esc(owner(l.ownerId))}</div></div><div class="follow-meta"><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span>${quickActions}</div></div>`;
+  const ownerBadge = !l.ownerId
+    ? '<span class="pill claim-pill">🔓 Unclaimed</span>'
+    : esc(owner(l.ownerId));
+  return `<div class="follow-row"><div class="avatar">${initials(title)}</div><div class="info"><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub">${esc(l.company || l.service || "Follow-up scheduled")} · ${ownerBadge}</div></div><div class="follow-meta"><span class="pill ${overdue(l) ? "overdue" : ""}">${date(l.followUpAt)}</span>${quickActions}</div></div>`;
 }
 function followups() {
-  const all = pending();
+  const allPending = pending();
+  const myCount = allPending.filter((l) => l.ownerId === state.user.id).length;
+  const unclaimedCount = allPending.filter((l) => !l.ownerId).length;
+  const firstName = esc((state.user?.name || "My").split(" ")[0]);
+  const all =
+    followUpScope === "mine"
+      ? allPending.filter((l) => l.ownerId === state.user.id)
+      : followUpScope === "unclaimed"
+        ? allPending.filter((l) => !l.ownerId)
+        : allPending;
+  const filterBar = `<div class="wix-filter-bar"><button type="button" class="mini-btn owner-chip ${followUpScope === "all" ? "active" : ""}" data-followup-scope="all">All follow-ups (${allPending.length})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "mine" ? "active" : ""}" data-followup-scope="mine">${firstName}'s follow-ups (${myCount})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "unclaimed" ? "active" : ""}" data-followup-scope="unclaimed">🔓 Unclaimed follow-ups (${unclaimedCount})</button></div>`;
   const overdueList = all.filter(overdue);
   const todayList = all.filter(isDueToday);
   const upcomingList = all.filter((l) => !overdue(l) && !isDueToday(l));
-  return `<div class="grid-three">${[
+  return `${filterBar}<div class="grid-three">${[
     ["Needs attention", overdueList],
     ["Due today", todayList],
     ["Coming up", upcomingList],
@@ -1422,6 +1439,9 @@ function bind() {
       } else if (el.dataset.removeWix !== undefined) {
         const row = el.closest("[data-wix-row]");
         if (row) row.remove();
+      } else if (el.dataset.followupScope) {
+        followUpScope = el.dataset.followupScope;
+        render();
       } else if (el.dataset.ownerChip !== undefined) {
         ownerFilter = el.dataset.ownerChip;
         leadPage = 1;

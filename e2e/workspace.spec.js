@@ -703,5 +703,12 @@ test("Website Leads page isolates Wix submissions by website and triggers notifi
   await page.getByRole("dialog").getByRole("button", { name: "Close dialog" }).click();
   await expect(page.locator("#lead-table")).not.toContainText("Unclaimed");
 
+  // Follow-ups tab shows recruiter's own follow-ups filter and Unclaimed follow-ups filter
+  await page.locator('nav [data-page="Follow-ups"]').click();
+  await expect(page.locator('[data-followup-scope="mine"]')).toBeVisible();
+  await expect(page.locator('[data-followup-scope="unclaimed"]')).toBeVisible();
+  await page.locator('[data-followup-scope="unclaimed"]').click();
+  await expect(page.locator('[data-followup-scope="unclaimed"]')).toHaveClass(/active/);
+
   expect(errors).toEqual([]);
 });
