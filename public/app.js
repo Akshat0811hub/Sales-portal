@@ -3566,12 +3566,12 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     const canWa = waDigits.length >= 7;
     const canEmail = Boolean(l.email);
     show(
-      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp" ${!canWa ? "disabled" : ""}>💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email" ${!canEmail ? "disabled" : ""}>✉ Email ${l.email ? `(${esc(l.email)})` : "(No email)"}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
+      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp">💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email" ${!canEmail ? "disabled" : ""}>✉ Email ${l.email ? `(${esc(l.email)})` : "(No email)"}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
         .map(
           (t) =>
             `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}${t.ownerId ? "" : " ★"}</button>`,
         )
-        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><button type="submit" class="primary">${activeChannel === "whatsapp" ? "Open WhatsApp & Log →" : "Open Email & Log →"}</button></div></form></div>`,
+        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="submit" class="primary">Open Email &amp; Log →</button>`}</div></div></form></div>`,
     );
     renderExtras();
     modal.querySelectorAll("[data-switch-ch]").forEach((b) => {
@@ -3599,6 +3599,29 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     });
     $("#tpl-manage-btn").onclick = () => openManageTemplates(leadId, activeChannel);
     $("#tpl-back-lead").onclick = () => openLead(leadId);
+    $("#tpl-copy-plain").onclick = async () => {
+      const msg = ($("#tpl-message")?.value || "").trim();
+      if (!msg) return toast("Message is empty");
+      try {
+        await navigator.clipboard.writeText(msg);
+        toast("Message copied!");
+      } catch {
+        toast("Copy failed");
+      }
+    };
+    if ($("#tpl-open-wa-app")) {
+      $("#tpl-open-wa-app").onclick = () => {
+        const msg = ($("#tpl-message")?.value || "").trim();
+        const d = waDigits.length === 10 ? "91" + waDigits : waDigits;
+        window.open(
+          canWa
+            ? `https://wa.me/${d}?text=${encodeURIComponent(msg)}`
+            : "https://wa.me/",
+          "_blank",
+          "noopener,noreferrer",
+        );
+      };
+    }
     $("#tpl-save-custom").onclick = async () => {
       const msg = ($("#tpl-message")?.value || "").trim();
       if (!msg) return toast("Write a message first");
@@ -3626,7 +3649,9 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       if (activeChannel === "whatsapp") {
         const d = waDigits.length === 10 ? "91" + waDigits : waDigits;
         window.open(
-          `https://wa.me/${d}?text=${encodeURIComponent(msg)}`,
+          canWa
+            ? `https://web.whatsapp.com/send?phone=${d}&text=${encodeURIComponent(msg)}`
+            : "https://web.whatsapp.com/",
           "_blank",
           "noopener,noreferrer",
         );
