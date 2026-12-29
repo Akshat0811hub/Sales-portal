@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const QRCode = require("qrcode");
+const nodemailer = require("nodemailer");
 let webpushPromise = null;
 async function getWebPush() {
   if (!webpushPromise) {
@@ -137,6 +138,13 @@ const clean = (u, includeAdminPassword = false) => ({
   role: u.role,
   active: u.active,
   twoFactorEnabled: Boolean(u.totp?.enabled),
+  smtpConfigured: Boolean(
+    (u.smtpEmail && u.smtpPassEnc) ||
+      (process.env.SMTP_USER && process.env.SMTP_PASS),
+  ),
+  smtpEmail: u.smtpEmail || process.env.SMTP_USER || "",
+  smtpHost: u.smtpHost || process.env.SMTP_HOST || "smtp.gmail.com",
+  smtpPort: u.smtpPort || Number(process.env.SMTP_PORT || 465),
   permissions: permissionsFor(u),
   ...(includeAdminPassword
     ? { currentPassword: decryptAdminPassword(u.adminPasswordEnc) }
@@ -1041,6 +1049,7 @@ const apiRoutes = [
   [/^\/api\/login\/verify-2fa$/, ["POST"]],
   [/^\/api\/logout$/, ["POST"]],
   [/^\/api\/account\/password$/, ["POST"]],
+  [/^\/api\/account\/smtp$/, ["POST"]],
   [/^\/api\/account\/2fa\/(setup|enable|disable)$/, ["POST"]],
   [/^\/api\/(me|workspace)$/, ["GET", "HEAD"]],
   [/^\/api\/users$/, ["POST"]],
@@ -1061,6 +1070,7 @@ const apiRoutes = [
   [/^\/api\/leads\/[^/]+\/unclaim$/, ["POST"]],
   [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
+  [/^\/api\/leads\/[^/]+\/send-email$/, ["POST"]],
   [/^\/api\/webhooks\/website$/, ["POST"]],
   [/^\/api\/website-config$/, ["PATCH"]],
   [/^\/api\/website-config\/rotate-secret$/, ["POST"]],
@@ -1586,6 +1596,36 @@ const handler = async (req, res) => {
       );
     }
     if (route === "/api/me") return reply(200, { user: clean(user) });
+    if (route === "/api/account/smtp" && method === "POST") {
+      const b = payload;
+      if (b.clear) {
+        delete user.smtpEmail;
+        delete user.smtpPassEnc;
+        delete user.smtpHost;
+        delete user.smtpPort;
+        audit(db, user, "Cleared personal SMTP email settings");
+        await persist(db);
+        return reply(200, { ok: true, user: clean(user) });
+      }
+      const smtpEmail = text(b.smtpEmail, 160).toLowerCase();
+      const smtpHost = text(b.smtpHost || "smtp.gmail.com", 120);
+      const smtpPort = Number(b.smtpPort || 465);
+      const smtpPass = typeof b.smtpPass === "string" ? b.smtpPass.trim() : "";
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(smtpEmail))
+        fail(400, "Enter a valid sender email address");
+      if (!smtpHost) fail(400, "SMTP host is required");
+      if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535)
+        fail(400, "Invalid SMTP port");
+      if (!smtpPass && !user.smtpPassEnc)
+        fail(400, "App Password / SMTP password is required");
+      user.smtpEmail = smtpEmail;
+      user.smtpHost = smtpHost;
+      user.smtpPort = smtpPort;
+      if (smtpPass) user.smtpPassEnc = encryptAdminPassword(smtpPass);
+      audit(db, user, "Updated personal SMTP email settings (" + smtpEmail + ")");
+      await persist(db);
+      return reply(200, { ok: true, user: clean(user) });
+    }
     if (route === "/api/workspace" && method === "GET") {
       const { config: siteCfg, changed: siteCfgChanged } = ensureWebsiteConfig(db);
       const { config: pushCfg, changed: pushCfgChanged } = ensurePushConfig(db);
@@ -2489,6 +2529,98 @@ const handler = async (req, res) => {
       audit(db, user, `Bulk ${action} on ${count} lead(s)`);
       await persist(db);
       return reply(200, { ok: true, count, action, leads: updated });
+    }
+    if (/^\/api\/leads\/[^/]+\/send-email$/.test(route) && req.method === "POST") {
+      const id = route.split("/")[3];
+      const lead = db.leads.find((l) => l.id === id);
+      if (!lead || (user.role !== "admin" && lead.ownerId !== user.id))
+        fail(404, "Lead not found");
+      const b = payload;
+      const to = text(b.to || lead.email, 160);
+      const subject = text(b.subject, 200);
+      const body = text(b.body, 8000);
+      const htmlBody = typeof b.htmlBody === "string" ? b.htmlBody.slice(0, 20000) : "";
+      const templateTitle = text(b.templateTitle || "Email", 80);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))
+        fail(400, "Enter a valid recipient email address");
+      if (!subject) fail(400, "Email subject is required");
+      if (!body) fail(400, "Email message is required");
+
+      const smtpUser = user.smtpEmail || process.env.SMTP_USER || "";
+      const smtpPass =
+        (user.smtpPassEnc ? decryptAdminPassword(user.smtpPassEnc) : "") ||
+        process.env.SMTP_PASS ||
+        "";
+      const smtpHost = user.smtpHost || process.env.SMTP_HOST || "smtp.gmail.com";
+      const smtpPort = Number(user.smtpPort || process.env.SMTP_PORT || 465);
+      if (!smtpUser || !smtpPass)
+        fail(
+          400,
+          "Direct Email (SMTP) is not set up yet. Click '⚙ Setup Direct Send' to add your email & App Password.",
+        );
+
+      const docsDir = path.join(__dirname, "public", "docs");
+      const rawAtts = Array.isArray(b.attachments) ? b.attachments : [];
+      const attachments = [];
+      for (const a of rawAtts.slice(0, 5)) {
+        const url = String(a?.url || "");
+        if (!url.startsWith("/docs/")) continue;
+        const base = path.basename(url);
+        const full = path.join(docsDir, base);
+        if (fs.existsSync(full)) {
+          attachments.push({
+            filename: text(a?.name || base, 120),
+            path: full,
+          });
+        }
+      }
+
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: { user: smtpUser, pass: smtpPass },
+      });
+
+      let info;
+      try {
+        info = await transporter.sendMail({
+          from: `"${user.name} – OrbiTouch HR" <${smtpUser}>`,
+          to,
+          subject,
+          text: body,
+          ...(htmlBody ? { html: htmlBody } : {}),
+          ...(attachments.length ? { attachments } : {}),
+        });
+      } catch (err) {
+        fail(
+          400,
+          "Could not send email: " + (err?.message || "Check SMTP host/App Password"),
+        );
+      }
+
+      const at = stamp(lead.updatedAt);
+      if (!lead.email) lead.email = to;
+      lead.updatedAt = at;
+      lead.activities.unshift({
+        id: crypto.randomUUID(),
+        type: "email",
+        text: `Sent Email (${templateTitle} → ${to}${attachments.length ? `, ${attachments.length} PDFs attached` : ""})`,
+        actor: user.name,
+        time: at,
+      });
+      audit(
+        db,
+        user,
+        `Sent email to ${to} (${lead.name || lead.company || "lead"})`,
+        id,
+      );
+      await persist(db);
+      return reply(200, {
+        ok: true,
+        messageId: info?.messageId || "",
+        lead: leadForUser(lead, user),
+      });
     }
     if (route === "/api/leads" && req.method === "POST") {
       requirePermission(user, "createLeads");

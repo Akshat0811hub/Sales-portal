@@ -1981,3 +1981,15 @@ button.pw-toggle:hover,
   gap: 8px;
   margin-bottom: 6px;
 }
+.tpl-smtp-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 8px 0;
+  border-radius: 10px;
+  background: #edf5ea;
+  border: 1px solid #c5dbb9;
+}

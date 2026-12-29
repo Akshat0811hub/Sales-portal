@@ -3589,9 +3589,11 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
           (t) =>
             `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}</button>`,
         )
-        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><div class="formgrid"><label class="field">To (Email address) *<input type="email" id="tpl-to-email" value="${esc(l.email || "")}" placeholder="hr@company.com" ${activeChannel === "email" ? "required" : ""}></label><label class="field">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="button" id="tpl-open-mailto">Open Mail App</button><button type="submit" class="primary">🌐 Open Gmail &amp; Copy Format →</button>`}</div></div></form></div>`,
+        .join("")}</div><div id="tpl-smtp-bar" class="tpl-smtp-bar" ${activeChannel === "email" ? "" : "hidden"}>${state.user?.smtpConfigured ? `<span class="sub small">✓ Direct Send ready from <strong>${esc(state.user.smtpEmail)}</strong> (PDFs auto-attach)</span><button type="button" class="mini-btn" id="tpl-smtp-btn">⚙ Change SMTP</button>` : `<span class="sub small">Want 1-click send with PDFs auto-attached (no download)?</span><button type="button" class="mini-btn primary-mini" id="tpl-smtp-btn">⚙ Setup Direct Send (SMTP)</button>`}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><div class="formgrid"><label class="field">To (Email address) *<input type="email" id="tpl-to-email" value="${esc(l.email || "")}" placeholder="hr@company.com" ${activeChannel === "email" ? "required" : ""}></label><label class="field">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><p class="error" id="tpl-send-error" role="alert"></p><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : state.user?.smtpConfigured ? `<button type="button" id="tpl-open-gmail-btn">Open Gmail</button><button type="submit" class="primary" id="tpl-direct-send-btn">✉ Send Email Now (with PDFs) →</button>` : `<button type="button" id="tpl-open-mailto">Open Mail App</button><button type="submit" class="primary">🌐 Open Gmail &amp; Copy Format →</button>`}</div></div></form></div>`,
     );
     renderExtras();
+    if ($("#tpl-smtp-btn"))
+      $("#tpl-smtp-btn").onclick = () => openSmtpSetup(leadId, activeChannel);
     modal.querySelectorAll("[data-switch-ch]").forEach((b) => {
       b.onclick = () => {
         activeChannel = b.dataset.switchCh;
@@ -3659,6 +3661,24 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
         toast(err.message);
       }
     };
+    const openGmailFlow = async (msg, subj, toEmail) => {
+      const copiedRich = await copyRichOrPlain(msg);
+      const gmailUrl = copiedRich
+        ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}`
+        : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+      window.open(gmailUrl, "_blank", "noopener,noreferrer");
+      return copiedRich;
+    };
+    if ($("#tpl-open-gmail-btn")) {
+      $("#tpl-open-gmail-btn").onclick = async () => {
+        const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
+        if (!toEmail) return toast("Enter recipient email address");
+        const msg = ($("#tpl-message")?.value || "").trim();
+        const subj = ($("#tpl-subject")?.value || "").trim();
+        const copiedRich = await openGmailFlow(msg, subj, toEmail);
+        toast(copiedRich ? "Gmail opened! Press Ctrl+V for formatted table" : "Opened Gmail");
+      };
+    }
     if ($("#tpl-open-mailto")) {
       $("#tpl-open-mailto").onclick = async () => {
         const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
@@ -3672,10 +3692,50 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     }
     $("#tpl-send-form").onsubmit = async (ev) => {
       ev.preventDefault();
+      if ($("#tpl-send-error")) $("#tpl-send-error").textContent = "";
       const msg = ($("#tpl-message")?.value || "").trim();
       if (!msg) return;
       const subj = ($("#tpl-subject")?.value || "").trim();
       const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
+      if (activeChannel === "email" && state.user?.smtpConfigured) {
+        if (!toEmail) return toast("Enter recipient email address");
+        const btn = $("#tpl-direct-send-btn");
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Sending email + PDFs…";
+        }
+        try {
+          const htmlBody = selectedTpl?.htmlBody
+            ? fillTemplateVars(selectedTpl.htmlBody, l)
+            : "";
+          const attachments = Array.isArray(selectedTpl?.attachments)
+            ? selectedTpl.attachments
+            : [];
+          await api("/leads/" + l.id + "/send-email", "POST", {
+            to: toEmail,
+            subject: subj,
+            body: msg,
+            htmlBody,
+            templateTitle: selectedTpl?.title || "Email",
+            attachments,
+          });
+          await refresh();
+          modal.close();
+          toast(
+            attachments.length
+              ? `Email sent to ${toEmail} with ${attachments.length} PDFs attached!`
+              : `Email sent to ${toEmail}!`,
+          );
+        } catch (err) {
+          if ($("#tpl-send-error")) $("#tpl-send-error").textContent = err.message;
+          else toast(err.message);
+          if (btn && btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = "✉ Send Email Now (with PDFs) →";
+          }
+        }
+        return;
+      }
       let copiedRich = false;
       if (activeChannel === "whatsapp") {
         const d = waDigits.length === 10 ? "91" + waDigits : waDigits;
@@ -3688,11 +3748,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
         );
       } else {
         if (!toEmail) return toast("Enter recipient email address");
-        copiedRich = await copyRichOrPlain(msg);
-        const gmailUrl = copiedRich
-          ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}`
-          : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
-        window.open(gmailUrl, "_blank", "noopener,noreferrer");
+        copiedRich = await openGmailFlow(msg, subj, toEmail);
       }
       if (activeChannel === "email" && toEmail && !l.email && can("editLeads") && (isAdmin() || l.ownerId === state.user.id)) {
         try {
@@ -3722,6 +3778,49 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     };
   };
   renderPicker();
+}
+function openSmtpSetup(returnLeadId = "", returnChannel = "email") {
+  const u = state.user || {};
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">DIRECT EMAIL (SMTP)</div><h2>Send emails directly with PDFs</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub small">Enter your email &amp; App Password once. After this, clicking <strong>Send Email Now</strong> sends the formatted proposal + both PDFs directly without downloading or copy-pasting.</p><div class="tpl-grid"><button type="button" class="mini-btn" data-smtp-preset="smtp.gmail.com|465">Gmail / Google Workspace</button><button type="button" class="mini-btn" data-smtp-preset="smtp.hostinger.com|465">Hostinger Mail</button><button type="button" class="mini-btn" data-smtp-preset="smtp.zoho.in|465">Zoho Mail</button><button type="button" class="mini-btn" data-smtp-preset="smtp.office365.com|587">Outlook / M365</button></div><form id="smtp-setup-form"><div class="formgrid"><label class="field wide">Your Sender Email *<input type="email" name="smtpEmail" required value="${esc(u.smtpEmail || u.email || "")}" placeholder="archana@orbitouch-hr.com"></label><label class="field wide">App Password / Email Password *<input type="password" name="smtpPass" ${u.smtpConfigured ? "" : "required"} placeholder="${u.smtpConfigured ? "Leave blank to keep saved password" : "16-char Gmail App Password or email password"}"></label><label class="field">SMTP Host *<input type="text" name="smtpHost" required value="${esc(u.smtpHost || "smtp.gmail.com")}"></label><label class="field">SMTP Port *<input type="number" name="smtpPort" required value="${esc(String(u.smtpPort || 465))}"></label></div><p class="error" id="smtp-error" role="alert"></p><div class="modalfoot">${returnLeadId ? `<button type="button" id="smtp-back">← Back</button>` : "<span></span>"}<div class="actions">${u.smtpConfigured ? '<button type="button" class="danger" id="smtp-clear">Clear SMTP</button>' : ""}<button type="submit" class="primary">Save SMTP Settings →</button></div></div></form></div>`,
+  );
+  modal.querySelectorAll("[data-smtp-preset]").forEach((b) => {
+    b.onclick = () => {
+      const [h, p] = b.dataset.smtpPreset.split("|");
+      modal.querySelector('[name="smtpHost"]').value = h;
+      modal.querySelector('[name="smtpPort"]').value = p;
+    };
+  });
+  if ($("#smtp-back"))
+    $("#smtp-back").onclick = () => openTemplatePicker(returnLeadId, returnChannel);
+  if ($("#smtp-clear"))
+    $("#smtp-clear").onclick = async () => {
+      await api("/account/smtp", "POST", { clear: true });
+      await refresh();
+      toast("SMTP settings cleared");
+      if (returnLeadId) openTemplatePicker(returnLeadId, returnChannel);
+      else modal.close();
+    };
+  $("#smtp-setup-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    if ($("#smtp-error")) $("#smtp-error").textContent = "";
+    const btn = ev.target.querySelector("button.primary");
+    btn.disabled = true;
+    try {
+      const data = Object.fromEntries(new FormData(ev.target));
+      const res = await api("/account/smtp", "POST", data);
+      if (res?.user) state.user = res.user;
+      await refresh();
+      toast("Direct Email (SMTP) saved!");
+      if (returnLeadId) openTemplatePicker(returnLeadId, returnChannel);
+      else modal.close();
+    } catch (err) {
+      if ($("#smtp-error")) $("#smtp-error").textContent = err.message;
+      else toast(err.message);
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
 }
 function openManageTemplates(returnLeadId = "", returnChannel = "whatsapp") {
   const admin = isAdmin();

@@ -2082,4 +2082,37 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   );
   assert.equal(bulkDel.status, 200);
   assert.equal(bulkDel.data.count, 2);
+
+  // SMTP setup & direct email validation (password never leaked in workspace)
+  const smtpLead = await request(
+    "/leads",
+    "POST",
+    { name: "SMTP Lead", email: "client@company.in" },
+    rec1Cookie,
+  );
+  const noSmtpSend = await request(
+    `/leads/${smtpLead.data.lead.id}/send-email`,
+    "POST",
+    { to: "client@company.in", subject: "Hi", body: "Hello" },
+    rec1Cookie,
+  );
+  assert.equal(noSmtpSend.status, 400);
+  const saveSmtp = await request(
+    "/account/smtp",
+    "POST",
+    {
+      smtpEmail: "recruiter@orbitouch-hr.com",
+      smtpPass: "abcd efgh ijkl mnop",
+      smtpHost: "smtp.gmail.com",
+      smtpPort: 465,
+    },
+    rec1Cookie,
+  );
+  assert.equal(saveSmtp.status, 200);
+  assert.equal(saveSmtp.data.user.smtpConfigured, true);
+  assert.equal(saveSmtp.data.user.smtpEmail, "recruiter@orbitouch-hr.com");
+  assert.equal(saveSmtp.data.user.smtpPass, undefined);
+  assert.equal(saveSmtp.data.user.smtpPassEnc, undefined);
+  await request("/account/smtp", "POST", { clear: true }, rec1Cookie);
+  await request(`/leads/${smtpLead.data.lead.id}`, "DELETE", {}, rec1Cookie);
 });
