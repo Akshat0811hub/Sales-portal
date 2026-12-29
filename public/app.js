@@ -1431,9 +1431,7 @@ function table(leads, compact = false) {
       const title = leadTitle(l);
       const lockedPool = !l.ownerId && !admin && isPoolLead(l);
       const contactLinks =
-        tel || wa || hasEmail || copyVal
-          ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call</a>` : ""}${wa ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="whatsapp">💬 WhatsApp</button>` : ""}${hasEmail ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="email">✉ Email</button>` : ""}${copyVal ? `<button type="button" class="chip-link" data-copy-contact="${esc(copyVal)}" title="Copy ${esc(copyVal)}">📋 Copy</button>` : ""}</div>`
-          : "";
+        `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call</a>` : ""}${wa ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="whatsapp">💬 WhatsApp</button>` : ""}<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="email">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" data-copy-contact="${esc(copyVal)}" title="Copy ${esc(copyVal)}">📋 Copy</button>` : ""}</div>`;
       const webBadge =
         l.websiteName || l.source === "Website"
           ? `<span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>`
@@ -2525,10 +2523,9 @@ function openLead(id, prefill = null) {
   const wa = waHref(l.phone);
   const mail = l.email ? "mailto:" + l.email : "";
   const copyVal = l.phone || l.email || "";
-  const quickContact =
-    id && (tel || wa || mail || copyVal)
-      ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${wa ? `<button type="button" class="chip-link" id="open-wa-tpl">💬 WhatsApp</button>` : ""}${mail ? `<button type="button" class="chip-link" id="open-email-tpl">✉ Email</button>` : ""}${copyVal ? `<button type="button" class="chip-link" id="copy-lead-contact">📋 Copy</button>` : ""}</div>`
-      : "";
+  const quickContact = id
+    ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}<button type="button" class="chip-link" id="open-wa-tpl">💬 WhatsApp</button><button type="button" class="chip-link" id="open-email-tpl">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" id="copy-lead-contact">📋 Copy</button>` : ""}</div>`
+    : "";
   const metaStrip = id
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}${l.websiteName || l.source === "Website" ? ` · Website: <strong>🌐 ${esc(l.websiteName || "Website")}</strong>` : ""}</div>`
     : "";
@@ -3557,6 +3554,24 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       }
     }
   };
+  const copyRichOrPlain = async (plain) => {
+    try {
+      if (selectedTpl?.htmlBody && window.ClipboardItem && navigator.clipboard?.write) {
+        const html = fillTemplateVars(selectedTpl.htmlBody, l);
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" }),
+          }),
+        ]);
+        return true;
+      }
+      await navigator.clipboard.writeText(plain);
+      return false;
+    } catch {
+      return false;
+    }
+  };
   const renderPicker = () => {
     const tpls = filteredTpls();
     if (!tpls.some((t) => t.id === selectedTpl?.id)) {
@@ -3564,14 +3579,13 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     }
     const waDigits = String(l.phone || "").replace(/\D/g, "");
     const canWa = waDigits.length >= 7;
-    const canEmail = Boolean(l.email);
     show(
-      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp">💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email" ${!canEmail ? "disabled" : ""}>✉ Email ${l.email ? `(${esc(l.email)})` : "(No email)"}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
+      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp">💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email">✉ Email ${l.email ? `(${esc(l.email)})` : ""}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
         .map(
           (t) =>
             `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}</button>`,
         )
-        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="submit" class="primary">Open Email &amp; Log →</button>`}</div></div></form></div>`,
+        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><div class="formgrid"><label class="field">To (Email address) *<input type="email" id="tpl-to-email" value="${esc(l.email || "")}" placeholder="hr@company.com" ${activeChannel === "email" ? "required" : ""}></label><label class="field">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="button" id="tpl-open-mailto">Open Mail App</button><button type="submit" class="primary">🌐 Open Gmail &amp; Copy Format →</button>`}</div></div></form></div>`,
     );
     renderExtras();
     modal.querySelectorAll("[data-switch-ch]").forEach((b) => {
@@ -3641,11 +3655,24 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
         toast(err.message);
       }
     };
+    if ($("#tpl-open-mailto")) {
+      $("#tpl-open-mailto").onclick = async () => {
+        const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
+        if (!toEmail) return toast("Enter recipient email first");
+        const msg = ($("#tpl-message")?.value || "").trim();
+        const subj = ($("#tpl-subject")?.value || "").trim();
+        await copyRichOrPlain(msg);
+        window.location.href = `mailto:${encodeURIComponent(toEmail)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+        toast("Opened Mail App (formatted table copied if needed)");
+      };
+    }
     $("#tpl-send-form").onsubmit = async (ev) => {
       ev.preventDefault();
       const msg = ($("#tpl-message")?.value || "").trim();
       if (!msg) return;
       const subj = ($("#tpl-subject")?.value || "").trim();
+      const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
+      let copiedRich = false;
       if (activeChannel === "whatsapp") {
         const d = waDigits.length === 10 ? "91" + waDigits : waDigits;
         window.open(
@@ -3656,20 +3683,39 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
           "noopener,noreferrer",
         );
       } else {
-        window.location.href = `mailto:${encodeURIComponent(l.email)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+        if (!toEmail) return toast("Enter recipient email address");
+        copiedRich = await copyRichOrPlain(msg);
+        window.open(
+          `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`,
+          "_blank",
+          "noopener,noreferrer",
+        );
+      }
+      if (activeChannel === "email" && toEmail && !l.email && can("editLeads") && (isAdmin() || l.ownerId === state.user.id)) {
+        try {
+          const upd = await api("/leads/" + l.id, "PATCH", { email: toEmail, updatedAt: l.updatedAt });
+          if (upd?.lead?.updatedAt) l.updatedAt = upd.lead.updatedAt;
+          l.email = toEmail;
+        } catch {}
       }
       if (can("logActivities") && (isAdmin() || l.ownerId === state.user.id)) {
         try {
           await api("/leads/" + l.id + "/activities", "POST", {
             type: activeChannel === "whatsapp" ? "note" : "email",
-            text: `Sent ${activeChannel === "whatsapp" ? "WhatsApp" : "Email"} (${selectedTpl?.title || "Custom"})`,
+            text: `Sent ${activeChannel === "whatsapp" ? "WhatsApp" : "Email"} (${selectedTpl?.title || "Custom"}${toEmail && activeChannel === "email" ? " → " + toEmail : ""})`,
             updatedAt: l.updatedAt,
           });
           await refresh();
         } catch {}
       }
       modal.hidden = true;
-      toast(activeChannel === "whatsapp" ? "Opened WhatsApp & logged" : "Opened Email & logged");
+      toast(
+        activeChannel === "whatsapp"
+          ? "Opened WhatsApp Web & logged"
+          : copiedRich
+            ? "Opened Gmail! Press Ctrl+A then Ctrl+V for formatted table"
+            : "Opened Gmail & logged",
+      );
     };
   };
   renderPicker();
