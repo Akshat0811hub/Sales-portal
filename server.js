@@ -1598,31 +1598,68 @@ const handler = async (req, res) => {
     if (route === "/api/me") return reply(200, { user: clean(user) });
     if (route === "/api/account/smtp" && method === "POST") {
       const b = payload;
+      const targetUser =
+        user.role === "admin" && b.targetUserId
+          ? db.users.find((u) => u.id === text(b.targetUserId, 80))
+          : user;
+      if (!targetUser) fail(404, "User not found");
       if (b.clear) {
-        delete user.smtpEmail;
-        delete user.smtpPassEnc;
-        delete user.smtpHost;
-        delete user.smtpPort;
-        audit(db, user, "Cleared personal SMTP email settings");
+        delete targetUser.smtpEmail;
+        delete targetUser.smtpPassEnc;
+        delete targetUser.smtpHost;
+        delete targetUser.smtpPort;
+        audit(db, user, "Cleared SMTP email settings for " + targetUser.name);
         await persist(db);
         return reply(200, { ok: true, user: clean(user) });
       }
       const smtpEmail = text(b.smtpEmail, 160).toLowerCase();
       const smtpHost = text(b.smtpHost || "smtp.gmail.com", 120);
       const smtpPort = Number(b.smtpPort || 465);
-      const smtpPass = typeof b.smtpPass === "string" ? b.smtpPass.trim() : "";
+      const rawPass = typeof b.smtpPass === "string" ? b.smtpPass.trim() : "";
+      const smtpPass = smtpHost.toLowerCase().includes("gmail")
+        ? rawPass.replace(/\s+/g, "")
+        : rawPass;
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(smtpEmail))
         fail(400, "Enter a valid sender email address");
       if (!smtpHost) fail(400, "SMTP host is required");
       if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535)
         fail(400, "Invalid SMTP port");
-      if (!smtpPass && !user.smtpPassEnc)
+      const effectivePass =
+        smtpPass ||
+        (targetUser.smtpPassEnc
+          ? decryptAdminPassword(targetUser.smtpPassEnc)
+          : "");
+      if (!effectivePass)
         fail(400, "App Password / SMTP password is required");
-      user.smtpEmail = smtpEmail;
-      user.smtpHost = smtpHost;
-      user.smtpPort = smtpPort;
-      if (smtpPass) user.smtpPassEnc = encryptAdminPassword(smtpPass);
-      audit(db, user, "Updated personal SMTP email settings (" + smtpEmail + ")");
+      if (b.verify !== false) {
+        try {
+          const t = nodemailer.createTransport({
+            host: smtpHost,
+            port: smtpPort,
+            secure: smtpPort === 465,
+            auth: { user: smtpEmail, pass: effectivePass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+          });
+          await t.verify();
+        } catch (err) {
+          fail(
+            400,
+            "SMTP login failed: " +
+              (err?.message ||
+                "For Gmail/Workspace, use a 16-char Google App Password (not normal login password)."),
+          );
+        }
+      }
+      targetUser.smtpEmail = smtpEmail;
+      targetUser.smtpHost = smtpHost;
+      targetUser.smtpPort = smtpPort;
+      if (smtpPass) targetUser.smtpPassEnc = encryptAdminPassword(smtpPass);
+      audit(
+        db,
+        user,
+        "Updated SMTP email settings for " + targetUser.name + " (" + smtpEmail + ")",
+      );
       await persist(db);
       return reply(200, { ok: true, user: clean(user) });
     }

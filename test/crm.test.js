@@ -2105,6 +2105,7 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
       smtpPass: "abcd efgh ijkl mnop",
       smtpHost: "smtp.gmail.com",
       smtpPort: 465,
+      verify: false,
     },
     rec1Cookie,
   );
