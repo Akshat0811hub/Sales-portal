@@ -784,9 +784,11 @@ function stopNotifTimers() {
   notifInterval = null;
   pollInterval = null;
 }
-let focusSyncBound = false;
+let focusSyncBound = false,
+  syncInFlight = false;
 async function silentWorkspaceSync() {
-  if (!state.user || modal.open) return;
+  if (!state.user || modal.open || syncInFlight) return;
+  syncInFlight = true;
   const epoch = sessionEpoch;
   const sig = (ws) =>
     (ws?.leads || []).map((l) => `${l.id}:${l.updatedAt}:${l.ownerId}`).join("|");
@@ -802,7 +804,9 @@ async function silentWorkspaceSync() {
       render();
     }
     checkFollowUpAlerts(false);
-  } catch {}
+  } catch {} finally {
+    syncInFlight = false;
+  }
 }
 function ensureNotifTimers() {
   if (!notifInterval)
@@ -1885,7 +1889,7 @@ function bind() {
     } else if (
       e.key === "/" &&
       !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName) &&
-      modal.hidden
+      !modal.open
     ) {
       const s = $("#search") || $("#pipeline-search");
       if (s) {
@@ -3708,7 +3712,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
           await refresh();
         } catch {}
       }
-      modal.hidden = true;
+      modal.close();
       toast(
         activeChannel === "whatsapp"
           ? "Opened WhatsApp Web & logged"
