@@ -1134,6 +1134,8 @@ const handler = async (req, res) => {
         "/style.css": "style.css",
         "/sw.js": "sw.js",
         "/favicon.svg": "favicon.svg",
+        "/docs/OrbiTouch-Corporate-Profile.pdf": "docs/OrbiTouch-Corporate-Profile.pdf",
+        "/docs/OrbiTouch-Recruitment-MSA.pdf": "docs/OrbiTouch-Recruitment-MSA.pdf",
       };
       const file = routes.pageFor(route) ? "index.html" : files[route];
       if (!file) return reply(404, { error: "Not found" });
@@ -1151,7 +1153,9 @@ const handler = async (req, res) => {
             ? "text/css; charset=utf-8"
             : route.endsWith(".svg")
               ? "image/svg+xml; charset=utf-8"
-              : "text/html; charset=utf-8",
+              : route.endsWith(".pdf")
+                ? "application/pdf"
+                : "text/html; charset=utf-8",
         "Cache-Control": "no-cache",
         ...(route === "/sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
         ...securityHeaders,
@@ -1995,8 +1999,15 @@ const handler = async (req, res) => {
     if (route === "/api/templates" && req.method === "POST") {
       ensureMessageTemplates(db);
       const title = text(payload.title, 60);
-      const body = text(payload.body, 2000);
+      const body = text(payload.body, 4000);
       const subject = text(payload.subject, 160);
+      const htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 12000) : "";
+      const attachments = Array.isArray(payload.attachments)
+        ? payload.attachments
+            .slice(0, 5)
+            .filter((a) => a && typeof a.name === "string" && typeof a.url === "string" && a.url.startsWith("/docs/"))
+            .map((a) => ({ name: text(a.name, 120), url: text(a.url, 200) }))
+        : [];
       const channel = ["both", "whatsapp", "email"].includes(payload.channel)
         ? payload.channel
         : "both";
@@ -2025,6 +2036,8 @@ const handler = async (req, res) => {
         channel,
         subject,
         body,
+        ...(htmlBody ? { htmlBody } : {}),
+        ...(attachments.length ? { attachments } : {}),
         ownerId,
         ownerName,
         createdAt: now,
@@ -2048,9 +2061,12 @@ const handler = async (req, res) => {
         tpl.title = title;
       }
       if (payload.body !== undefined) {
-        const body = text(payload.body, 2000);
+        const body = text(payload.body, 4000);
         if (!body) fail(400, "Template message is required");
         tpl.body = body;
+      }
+      if (payload.htmlBody !== undefined) {
+        tpl.htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 12000) : "";
       }
       if (payload.subject !== undefined) tpl.subject = text(payload.subject, 160);
       if (payload.channel !== undefined) {

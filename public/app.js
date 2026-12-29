@@ -3485,27 +3485,95 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     ? state.messageTemplates
     : [];
   const filteredTpls = () =>
-    allTpls.filter((t) => t.channel === "both" || t.channel === activeChannel);
-  const firstTpl = filteredTpls()[0] || allTpls[0] || {
+    allTpls
+      .filter((t) => t.channel === "both" || t.channel === activeChannel)
+      .sort((a, b) => {
+        const aOwn = a.ownerId === state.user?.id ? 0 : 1;
+        const bOwn = b.ownerId === state.user?.id ? 0 : 1;
+        return aOwn - bOwn;
+      });
+  const fallbackTpl = {
     id: "",
     title: "Custom Message",
     subject: "Regarding {service} – {company}",
     body: "Hi {name}, reaching out from Orbitouch regarding {service} for {company}.",
+    htmlBody: "",
+    attachments: [],
   };
-  let selectedTitle = firstTpl.title;
+  let selectedTpl = filteredTpls()[0] || allTpls[0] || fallbackTpl;
+  const renderExtras = () => {
+    const htmlWrap = $("#tpl-rich-wrap");
+    const attWrap = $("#tpl-attach-wrap");
+    if (htmlWrap) {
+      if (activeChannel === "email" && selectedTpl?.htmlBody) {
+        htmlWrap.hidden = false;
+        htmlWrap.innerHTML = `<div class="tpl-rich-head"><span class="sub small">Formatted Email Preview (with Commercials Table):</span><button type="button" class="mini-btn primary-mini" id="tpl-copy-rich">📋 Copy Formatted Email (with Table)</button></div><div class="tpl-rich-preview">${fillTemplateVars(selectedTpl.htmlBody, l)}</div>`;
+        $("#tpl-copy-rich").onclick = async () => {
+          const html = fillTemplateVars(selectedTpl.htmlBody, l);
+          const plain = $("#tpl-message")?.value || fillTemplateVars(selectedTpl.body, l);
+          try {
+            if (window.ClipboardItem && navigator.clipboard?.write) {
+              await navigator.clipboard.write([
+                new ClipboardItem({
+                  "text/html": new Blob([html], { type: "text/html" }),
+                  "text/plain": new Blob([plain], { type: "text/plain" }),
+                }),
+              ]);
+            } else {
+              await navigator.clipboard.writeText(plain);
+            }
+            toast("Formatted email + table copied! Paste in Gmail/Outlook");
+          } catch {
+            await navigator.clipboard.writeText(plain);
+            toast("Email text copied");
+          }
+        };
+      } else {
+        htmlWrap.hidden = true;
+        htmlWrap.innerHTML = "";
+      }
+    }
+    if (attWrap) {
+      const atts = Array.isArray(selectedTpl?.attachments) ? selectedTpl.attachments : [];
+      if (activeChannel === "email" && atts.length) {
+        attWrap.hidden = false;
+        attWrap.innerHTML = `<div class="tpl-attach-head"><strong>📎 Attached Documents (${atts.length} PDFs)</strong><button type="button" class="mini-btn" id="tpl-dl-all">⬇ Download Both PDFs</button></div><div class="tpl-attach-list">${atts.map((a) => `<a class="chip-link" href="${esc(a.url)}" download="${esc(a.name)}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`).join("")}</div><div class="sub small">Browser mailto cannot auto-attach local files — click <strong>Download Both PDFs</strong> to attach them in Gmail/Outlook.</div>`;
+        $("#tpl-dl-all").onclick = () => {
+          atts.forEach((a, idx) => {
+            setTimeout(() => {
+              const link = document.createElement("a");
+              link.href = a.url;
+              link.download = a.name;
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+            }, idx * 250);
+          });
+          toast("Downloading both PDFs...");
+        };
+      } else {
+        attWrap.hidden = true;
+        attWrap.innerHTML = "";
+      }
+    }
+  };
   const renderPicker = () => {
     const tpls = filteredTpls();
+    if (!tpls.some((t) => t.id === selectedTpl?.id)) {
+      selectedTpl = tpls[0] || fallbackTpl;
+    }
     const waDigits = String(l.phone || "").replace(/\D/g, "");
     const canWa = waDigits.length >= 7;
     const canEmail = Boolean(l.email);
     show(
       `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp" ${!canWa ? "disabled" : ""}>💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email" ${!canEmail ? "disabled" : ""}>✉ Email ${l.email ? `(${esc(l.email)})` : "(No email)"}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
         .map(
-          (t, i) =>
-            `<button type="button" class="mini-btn tpl-chip ${i === 0 ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}${t.ownerId ? "" : " ★"}</button>`,
+          (t) =>
+            `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}${t.ownerId ? "" : " ★"}</button>`,
         )
-        .join("")}</div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(firstTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(firstTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><button type="submit" class="primary">${activeChannel === "whatsapp" ? "Open WhatsApp & Log →" : "Open Email & Log →"}</button></div></form></div>`,
+        .join("")}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><button type="submit" class="primary">${activeChannel === "whatsapp" ? "Open WhatsApp & Log →" : "Open Email & Log →"}</button></div></form></div>`,
     );
+    renderExtras();
     modal.querySelectorAll("[data-switch-ch]").forEach((b) => {
       b.onclick = () => {
         activeChannel = b.dataset.switchCh;
@@ -3516,7 +3584,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       b.onclick = () => {
         const t = allTpls.find((x) => x.id === b.dataset.pickTpl);
         if (!t) return;
-        selectedTitle = t.title;
+        selectedTpl = t;
         modal.querySelectorAll("[data-pick-tpl]").forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
         if ($("#tpl-subject"))
@@ -3526,6 +3594,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
           );
         if ($("#tpl-message"))
           $("#tpl-message").value = fillTemplateVars(t.body, l);
+        renderExtras();
       };
     });
     $("#tpl-manage-btn").onclick = () => openManageTemplates(leadId, activeChannel);
@@ -3568,7 +3637,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
         try {
           await api("/leads/" + l.id + "/activities", "POST", {
             type: activeChannel === "whatsapp" ? "note" : "email",
-            text: `Sent ${activeChannel === "whatsapp" ? "WhatsApp" : "Email"} (${selectedTitle})`,
+            text: `Sent ${activeChannel === "whatsapp" ? "WhatsApp" : "Email"} (${selectedTpl?.title || "Custom"})`,
             updatedAt: l.updatedAt,
           });
           await refresh();
