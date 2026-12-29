@@ -3689,11 +3689,10 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       } else {
         if (!toEmail) return toast("Enter recipient email address");
         copiedRich = await copyRichOrPlain(msg);
-        window.open(
-          `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`,
-          "_blank",
-          "noopener,noreferrer",
-        );
+        const gmailUrl = copiedRich
+          ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}`
+          : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+        window.open(gmailUrl, "_blank", "noopener,noreferrer");
       }
       if (activeChannel === "email" && toEmail && !l.email && can("editLeads") && (isAdmin() || l.ownerId === state.user.id)) {
         try {
@@ -3717,7 +3716,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
         activeChannel === "whatsapp"
           ? "Opened WhatsApp Web & logged"
           : copiedRich
-            ? "Opened Gmail! Press Ctrl+A then Ctrl+V for formatted table"
+            ? "Gmail opened! Just press Ctrl+V in email body for formatted table"
             : "Opened Gmail & logged",
       );
     };
