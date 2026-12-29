@@ -1813,3 +1813,127 @@ button.pw-toggle:hover,
     display: none;
   }
 }
+.scoreboard {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.score-card {
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e5e8df);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.score-card strong {
+  font-size: 22px;
+  color: #1f4d3b;
+}
+.chk-col {
+  width: 34px;
+  text-align: center;
+}
+.inline-stage-select {
+  cursor: pointer;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: #edf5ea;
+  border: 1px solid #b9d7b0;
+  border-radius: 12px;
+}
+.bulk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.outcome-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 12px;
+  padding: 8px 10px;
+  background: #f7f9f4;
+  border: 1px solid #e3e8dc;
+  border-radius: 10px;
+}
+.tpl-channel-bar,
+.tpl-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.tpl-chip.active {
+  background: #1f4d3b;
+  color: #fff;
+  border-color: #1f4d3b;
+}
+.tpl-save-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tpl-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+.tpl-manage-card {
+  border: 1px solid #e3e8dc;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fafbf8;
+}
+.tpl-manage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tpl-manage-fields {
+  display: grid;
+  grid-template-columns: 1fr 130px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.tpl-manage-fields .tpl-ed-subj,
+.tpl-manage-fields .tpl-ed-body {
+  grid-column: 1 / -1;
+}
+.dup-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .scoreboard {
+    grid-template-columns: 1fr;
+  }
+}

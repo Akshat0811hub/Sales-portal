@@ -707,8 +707,23 @@ test("Website Leads page isolates Wix submissions by website and triggers notifi
   await page.locator('nav [data-page="Follow-ups"]').click();
   await expect(page.locator('[data-followup-scope="mine"]')).toBeVisible();
   await expect(page.locator('[data-followup-scope="unclaimed"]')).toBeVisible();
+  await expect(page.locator('[data-followup-urgency="overdue"]')).toBeVisible();
   await page.locator('[data-followup-scope="unclaimed"]').click();
   await expect(page.locator('[data-followup-scope="unclaimed"]')).toHaveClass(/active/);
+
+  // Leads tab: inline stage change, bulk select bar, and WhatsApp template picker
+  await page.locator('nav [data-page="Leads"]').click();
+  const firstRow = page.locator("#lead-table tbody tr").first();
+  await firstRow.locator(".lead-select-cb").check();
+  await expect(page.locator("#bulk-action-bar")).toBeVisible();
+  await page.locator("#bulk-clear-btn").click();
+  await expect(page.locator("#bulk-action-bar")).toBeHidden();
+  await page.locator('[data-open-tpl]').first().click();
+  const tplDialog = page.getByRole("dialog");
+  await expect(tplDialog.locator(".tpl-chip").first()).toBeVisible();
+  await tplDialog.locator(".tpl-chip").nth(1).click();
+  await expect(tplDialog.locator("#tpl-message")).not.toHaveValue("");
+  await tplDialog.getByRole("button", { name: "Close dialog" }).click();
 
   expect(errors).toEqual([]);
 });

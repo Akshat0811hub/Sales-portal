@@ -8,6 +8,7 @@ let state = {
     audit: [],
     fieldConfig: [],
     customFields: [],
+    messageTemplates: [],
     wonConfig: null,
     wonCustomFields: { recruitment: [], bgv: [] },
     websiteConfig: { webhookSecret: "", websites: [] },
@@ -26,7 +27,9 @@ let state = {
   archived = false,
   pipelineQuery = "",
   pipelineOwner = "",
-  followUpScope = "all";
+  followUpScope = "all",
+  followUpUrgency = "all",
+  selectedLeadIds = new Set();
 const isWebsiteLead = (l) =>
   Boolean(l && (l.source === "Website" || l.websiteName || l.websiteId));
 const isPoolLead = (l) => isWebsiteLead(l) || Boolean(l?.unclaimedPool);
@@ -1071,7 +1074,7 @@ function render() {
       : notifPerm === "denied" && !pushBannerDismissed
         ? `<div class="push-optin-bar push-denied-bar" id="push-optin-bar"><span>🔕 <strong>Desktop alerts are blocked in this browser.</strong> Click the 🔒 lock icon in the address bar → <em>Notifications → Allow</em>, then reload so follow-ups &amp; website leads pop up everywhere.</span><button type="button" class="mini-btn" data-action="dismiss-push-banner" aria-label="Dismiss">✕</button></div>`
         : "";
-  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content">${pushOptInBar}<div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
+  app.innerHTML = `<div class="layout"><aside class="sidebar"><div class="brand"><i></i>orbit<span class="small">sales</span></div><div class="workspace"><strong>Sales workspace ↗</strong><span class="sub small">${admin ? "Administrator" : "Sales representative"}</span></div><div class="eyebrow">WORKSPACE</div><nav class="nav">${nav.map(([n, i]) => `<button data-page="${n}" class="${page === n ? "active" : ""}"><span>${i}</span>${n}${Object.hasOwn(serviceCounts, n) ? `<em class="nav-count">${serviceCounts[n]}</em>` : ""}</button>`).join("")}</nav><div class="side-note"><strong>Make the next move.</strong>A timely follow-up can turn a conversation into an opportunity.<br><br><button data-page="Follow-ups">Your next steps ↗</button></div><div class="profile"><div class="avatar">${initials(state.user.name)}</div><div>${esc(state.user.name)}<div class="sub small">${admin ? "Admin" : "Sales"}</div></div><button data-action="my-2fa" aria-label="Two-factor authentication" title="2FA (${state.user.twoFactorEnabled ? "On" : "Off"})">🛡</button><button data-action="my-password" aria-label="Change password" title="Change password">⚙</button><button data-action="logout" aria-label="Sign out" title="Sign out">↪</button></div></aside><main class="main"><header class="topbar"><span>Workspace <span class="small"> / </span> <strong>${page}</strong></span><div class="actions">${storagePill}<span class="live">${admin ? "Team workspace" : "My workspace"}</span><div class="notif-wrap"><button type="button" data-action="notifications" class="notif-btn" aria-label="Follow-up notifications" aria-expanded="false" title="Follow-up notifications">🔔<span class="notif-badge" id="notif-badge" hidden>0</span></button><div class="notif-panel" id="notif-panel" hidden></div></div><button data-action="refresh" aria-label="Refresh workspace">↻</button><button data-action="my-2fa" class="mobile-only" aria-label="Two-factor authentication">🛡</button><button data-action="my-password" class="mobile-only" aria-label="Change password">⚙</button><button data-action="logout" aria-label="Sign out">↪</button></div></header><div class="content">${pushOptInBar}<div class="pagehead"><div><div class="eyebrow">${new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</div><h1>${page === "Overview" ? `Let’s move things forward, ${esc(state.user.name.split(" ")[0])}.` : page === "Recruitment" ? "Recruitment leads." : page === "BGV" ? "BGV leads." : page === "Website Leads" ? "Website leads." : page === "Follow-ups" ? "Every conversation deserves a next step." : page === "Team" ? "Better, together." : page === "Activity" ? "The full picture." : page === "Pipeline" ? "From hello to handshake." : "Your next opportunities."}</h1><div class="sub">${{ Overview: "A clear view of your relationships and what comes next.", Leads: "Every lead, every detail. Always within reach.", Recruitment: "Showing only leads mapped to Recruitment service.", BGV: "Showing only leads mapped to BGV service.", "Website Leads": "Incoming form submissions from your Wix websites, tagged by site.", Pipeline: "A little progress, at every stage.", "Follow-ups": "Keep your promises. Build stronger relationships.", Team: "People, ownership and performance in one place.", Activity: "A shared record of changes across your workspace." }[page]}</div></div>  <div class="actions">${page === "Team" ? '<button class="primary" data-action="add-user">＋ Add teammate</button>' : `${page === "Website Leads" && admin ? `<button data-action="toggle-wix-setup">${websiteSetupOpen ? "Hide Wix Setup" : "⚙ Wix Setup"}</button>` : ""}${can("createLeads") && ["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="import-csv">↑ Import CSV</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) ? '<button data-action="manage-templates">💬 Templates</button>' : ""}${["Leads", "Recruitment", "BGV", "Website Leads"].includes(page) && (can("createLeads") || can("editLeads")) ? '<button data-action="customize-fields">⚙ Fields</button>' : ""}<button data-action="export">↓ Export CSV</button><button class="primary" data-action="new">＋ New lead</button>`}</div></div><div id="view">${view()}</div></div></main></div>`;
   bind();
   updateNotifUI();
 }
@@ -1197,7 +1200,30 @@ function overview() {
         .join("")}</div></section>`
     : "";
 
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section>${homeWebSection}${homeFollowUpSection}<section class="stats">${statCards
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const weekStart = todayStart - 6 * 86400000;
+  const myName = state.user?.name || "";
+  let callsToday = 0;
+  let followUpsDoneToday = 0;
+  let advancedThisWeek = 0;
+  for (const l of state.leads) {
+    for (const a of l.activities || []) {
+      const t = Date.parse(a.time || a.at || "");
+      if (!Number.isFinite(t)) continue;
+      const byMe = admin || !a.actor || a.actor === myName;
+      if (!byMe) continue;
+      if (t >= todayStart) {
+        if (["call", "note", "email", "meeting"].includes(a.type)) callsToday++;
+        if (a.type === "follow-up" && /complete/i.test(a.text || "")) followUpsDoneToday++;
+      }
+      if (t >= weekStart && a.type === "stage" && /to (Proposal|Won)\b/i.test(a.text || "")) {
+        advancedThisWeek++;
+      }
+    }
+  }
+  const scoreboardHtml = `<section class="scoreboard"><div class="score-card"><span class="sub small">${admin ? "Team calls &amp; notes today" : "My calls &amp; notes today"}</span><strong>${callsToday}</strong></div><div class="score-card"><span class="sub small">${admin ? "Follow-ups completed today" : "My follow-ups done today"}</span><strong>${followUpsDoneToday}</strong></div><div class="score-card"><span class="sub small">${admin ? "Moved to Proposal / Won (7d)" : "My Proposal / Won (7d)"}</span><strong>${advancedThisWeek}</strong></div></section>`;
+
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">YOUR DAILY FOCUS</div><h2>${due.length ? "A little follow-up.<br>A lot of possibility." : "Space to focus.<br>Room to grow."}</h2><div class="sub">${due.length ? `${due.length} overdue follow-up${due.length === 1 ? "" : "s"} waiting for your next move.` : "Your opportunities are ready for their next chapter."}</div></div><div class="orbit-art" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="orb"></div><div class="hero-number">${open.length}<small>open opportunities</small></div></div></section>${scoreboardHtml}${homeWebSection}${homeFollowUpSection}<section class="stats">${statCards
     .map(
       ([label, n, foot]) =>
         `<article class="stat"><div class="stat-label">${label}<span>↗</span></div><div class="stat-value">${n}</div><div class="stat-foot">${foot}</div></article>`,
@@ -1297,17 +1323,24 @@ function leadCountHtml(leads, forced = "", onlyWebsite = false) {
     : "";
   return `<div class="lead-count-top"><span>${heading} <span class="sub small">(${archived ? "Archived" : "Active"} · Recruitment: ${rec} · BGV: ${bgv})</span></span>${unclaimedToggle}</div>${ownerChips}`;
 }
+function bulkActionBar() {
+  const count = selectedLeadIds.size;
+  if (!count) return "";
+  const admin = isAdmin();
+  return `<div class="bulk-bar" id="bulk-action-bar"><strong>${count} lead${count === 1 ? "" : "s"} selected</strong><div class="bulk-controls">${can("editLeads") ? `<select id="bulk-stage-select" aria-label="Bulk stage">${options(state.stages, state.stages[0] || "New")}</select><button type="button" class="mini-btn" data-bulk-action="stage">Apply stage</button><input type="datetime-local" id="bulk-followup-input" aria-label="Bulk follow-up date"><button type="button" class="mini-btn" data-bulk-action="followUp">Set follow-up</button>` : ""}${admin ? `<button type="button" class="mini-btn" data-bulk-action="unclaim">🔓 Unclaim</button>` : ""}${can("archiveLeads") ? `<button type="button" class="mini-btn danger-btn" data-bulk-action="delete" id="bulk-delete-btn">🗑 Delete</button>` : ""}<button type="button" class="mini-btn" id="bulk-clear-btn">Clear</button></div></div>`;
+}
 function refreshLeadList() {
   const forced = forcedService();
   const onlyWebsite = page === "Website Leads";
   const list = filtered(forced, onlyWebsite);
   if ($("#lead-count-bar"))
     $("#lead-count-bar").innerHTML = leadCountHtml(list, forced, onlyWebsite);
+  if ($("#bulk-bar-wrap")) $("#bulk-bar-wrap").innerHTML = bulkActionBar();
   if ($("#lead-table")) $("#lead-table").innerHTML = table(list);
 }
 function leadsView(forced = "", onlyWebsite = false) {
   const list = filtered(forced, onlyWebsite);
-  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, website, service or notes…" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><div class="lead-count-bar" id="lead-count-bar">${leadCountHtml(list, forced, onlyWebsite)}</div><section class="panel" id="lead-table">${table(list)}</section>`;
+  return `<div class="toolbar"><input class="search" id="search" type="search" placeholder="Search contact person, company, phone, website, service or notes… (press /)" aria-label="Search leads" value="${esc(query)}">${forced ? "" : `<select id="service-filter" aria-label="Filter service"><option value="">All services</option>${options(["Recruitment", "BGV"], serviceFilter)}</select>`}<select id="stage-filter" aria-label="Filter stage"><option value="">All stages</option>${options(state.stages, stageFilter)}</select><select id="priority-filter" aria-label="Filter priority"><option value="">All priorities</option>${options(["High", "Medium", "Low"], priorityFilter)}</select>${isAdmin() ? `<select id="owner-filter" aria-label="Filter owner"><option value="">All owners</option>${state.users.map((u) => `<option value="${u.id}" ${ownerFilter === u.id ? "selected" : ""}>${esc(u.name)}${u.active ? "" : " (inactive)"}</option>`).join("")}</select>` : ""}<select id="archive-filter" aria-label="Show active or archived"><option value="false">Active leads</option><option value="true" ${archived ? "selected" : ""}>Archived leads</option></select><select id="sort-filter" aria-label="Sort leads"><option value="updated" ${sortBy === "updated" ? "selected" : ""}>Recently updated</option>${isAdmin() ? `<option value="value" ${sortBy === "value" ? "selected" : ""}>Highest value</option>` : ""}<option value="followup" ${sortBy === "followup" ? "selected" : ""}>Next follow-up</option><option value="name" ${sortBy === "name" ? "selected" : ""}>Name A–Z</option><option value="created" ${sortBy === "created" ? "selected" : ""}>Newest created</option><option value="created-asc" ${sortBy === "created-asc" ? "selected" : ""}>Oldest created</option></select></div><div class="lead-count-bar" id="lead-count-bar">${leadCountHtml(list, forced, onlyWebsite)}</div><div id="bulk-bar-wrap">${bulkActionBar()}</div><section class="panel" id="lead-table">${table(list)}</section>`;
 }
 function wixSetupHtml() {
   const cfg = state.websiteConfig || {};
@@ -1388,14 +1421,18 @@ function table(leads, compact = false) {
       .join("");
     pager = `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads (Page ${leadPage} / ${totalPages})</span><div class="actions pager-controls"><button type="button" class="mini-btn" data-lead-page="1" ${leadPage <= 1 ? "disabled" : ""} title="First page">«</button><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button>${pageButtons}<button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button><button type="button" class="mini-btn" data-lead-page="${totalPages}" ${leadPage >= totalPages ? "disabled" : ""} title="Last page">»</button><span class="pager-jump"><input type="number" id="page-jump-input" class="page-jump-input" min="1" max="${totalPages}" value="${leadPage}" aria-label="Jump to page"><button type="button" class="mini-btn" data-action="jump-page" data-max-page="${totalPages}">Go</button></span></div></div>`;
   }
-  return `<div class="tablewrap"><table><thead><tr><th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
+  const allPageSelected = !compact && pageLeads.length > 0 && pageLeads.every((l) => selectedLeadIds.has(l.id));
+  return `<div class="tablewrap"><table><thead><tr>${compact ? "" : `<th class="chk-col"><input type="checkbox" id="select-all-leads" ${allPageSelected ? "checked" : ""} aria-label="Select all on page"></th>`}<th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
     .map((l) => {
       const tel = telHref(l.phone);
       const wa = waHref(l.phone);
+      const hasEmail = Boolean(l.email);
+      const copyVal = l.phone || l.email || "";
       const title = leadTitle(l);
+      const lockedPool = !l.ownerId && !admin && isPoolLead(l);
       const contactLinks =
-        tel || wa
-          ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">Call</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}</div>`
+        tel || wa || hasEmail || copyVal
+          ? `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call</a>` : ""}${wa ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="whatsapp">💬 WhatsApp</button>` : ""}${hasEmail ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="email">✉ Email</button>` : ""}${copyVal ? `<button type="button" class="chip-link" data-copy-contact="${esc(copyVal)}" title="Copy ${esc(copyVal)}">📋 Copy</button>` : ""}</div>`
           : "";
       const webBadge =
         l.websiteName || l.source === "Website"
@@ -1408,7 +1445,11 @@ function table(leads, compact = false) {
         admin && l.ownerId && (isPoolLead(l) || l.claimedAt)
           ? ` <button type="button" class="mini-btn" data-unclaim="${l.id}" title="Return lead to unclaimed pool">🔓 Unclaim</button>`
           : "";
-      return `<tr><td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td><span class="pill ${l.stage}">${l.stage}</span></td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><div class="actions"><button data-lead="${l.id}">${!l.ownerId && !admin && isPoolLead(l) ? "View & claim" : can("editLeads") ? "Edit lead" : "View lead"}</button>${unclaimBtn}</div></td></tr>`;
+      const stageCell =
+        !compact && can("editLeads") && !lockedPool
+          ? `<select class="inline-stage-select pill ${l.stage}" data-stage="${l.id}" aria-label="Stage for ${esc(title)}">${options(state.stages, l.stage)}</select>`
+          : `<span class="pill ${l.stage}">${l.stage}</span>`;
+      return `<tr>${compact ? "" : `<td class="chk-col"><input type="checkbox" class="lead-select-cb" data-select-lead="${l.id}" ${selectedLeadIds.has(l.id) ? "checked" : ""} aria-label="Select ${esc(title)}"></td>`}<td><div class="person"><div class="avatar">${initials(title)}</div><div><button class="text-button" data-lead="${l.id}"><strong>${esc(title)}</strong></button><div class="sub small">${esc(l.company || l.email || l.phone || "Individual lead")}${l.tags && l.tags !== "Website" ? ` · <span class="tag-inline">${esc(l.tags)}</span>` : ""}</div>${webBadge}${contactLinks}</div></div></td><td>${l.service ? `<span class="pill">${esc(l.service)}</span>` : '<span class="sub small">—</span>'}</td><td>${stageCell}</td>${admin ? `<td>${money(l.value)}</td>` : ""}<td>${ownerCell}</td><td><span class="sub small">${esc(date(l.createdAt))}</span></td><td><span class="${overdue(l) ? "pill overdue" : ""}">${date(l.followUpAt)}</span></td><td><span class="pill ${l.priority}">${l.priority}</span></td>${customCols.map((cf) => `<td>${esc(l.customFields?.[cf.id] || "—")}</td>`).join("")}<td><div class="actions"><button data-lead="${l.id}">${lockedPool ? "View & claim" : can("editLeads") ? "Edit lead" : "View lead"}</button>${unclaimBtn}</div></td></tr>`;
     })
     .join("")}</tbody></table></div>${pager}`;
 }
@@ -1440,7 +1481,7 @@ function followRow(l) {
   const lockedPool = !l.ownerId && !isAdmin() && isPoolLead(l);
   const quickActions =
     !lockedPool && (can("logActivities") || can("editLeads"))
-      ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button>` : ""}</div>`
+      ? `<div class="follow-actions">${can("logActivities") ? `<button type="button" class="mini-btn" data-quick-done="${l.id}" title="Mark follow-up complete">✓ Done</button>` : ""}${can("editLeads") ? `<button type="button" class="mini-btn" data-quick-snooze-hours="${l.id}" data-hours="2" title="Reschedule +2 hours">+2h</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="1" title="Reschedule +1 day">+1d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="3" title="Reschedule +3 days">+3d</button><button type="button" class="mini-btn" data-quick-snooze="${l.id}" data-days="7" title="Reschedule +1 week">+7d</button>` : ""}</div>`
       : lockedPool
         ? `<div class="follow-actions"><button type="button" class="mini-btn primary-mini" data-lead="${l.id}">View &amp; claim</button></div>`
         : "";
@@ -1455,13 +1496,40 @@ function followups() {
   const myCount = allPending.filter((l) => l.ownerId === state.user.id).length;
   const unclaimedCount = allPending.filter((l) => !l.ownerId).length;
   const firstName = esc((state.user?.name || "My").split(" ")[0]);
-  const all =
+  const scoped =
     followUpScope === "mine"
       ? allPending.filter((l) => l.ownerId === state.user.id)
       : followUpScope === "unclaimed"
         ? allPending.filter((l) => !l.ownerId)
         : allPending;
-  const filterBar = `<div class="wix-filter-bar"><button type="button" class="mini-btn owner-chip ${followUpScope === "all" ? "active" : ""}" data-followup-scope="all">All follow-ups (${allPending.length})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "mine" ? "active" : ""}" data-followup-scope="mine">${firstName}'s follow-ups (${myCount})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "unclaimed" ? "active" : ""}" data-followup-scope="unclaimed">🔓 Unclaimed follow-ups (${unclaimedCount})</button></div>`;
+  const nowMs = Date.now();
+  const twoHoursMs = nowMs + 2 * 3600000;
+  const tom = new Date(nowMs + 86400000);
+  const isTomorrow = (l) => {
+    const t = Date.parse(l.followUpAt || "");
+    if (!Number.isFinite(t)) return false;
+    const d = new Date(t);
+    return (
+      d.getFullYear() === tom.getFullYear() &&
+      d.getMonth() === tom.getMonth() &&
+      d.getDate() === tom.getDate()
+    );
+  };
+  const isNext2h = (l) => {
+    const t = Date.parse(l.followUpAt || "");
+    return Number.isFinite(t) && t >= nowMs && t <= twoHoursMs;
+  };
+  const all =
+    followUpUrgency === "overdue"
+      ? scoped.filter(overdue)
+      : followUpUrgency === "2h"
+        ? scoped.filter(isNext2h)
+        : followUpUrgency === "today"
+          ? scoped.filter(isDueToday)
+          : followUpUrgency === "tomorrow"
+            ? scoped.filter(isTomorrow)
+            : scoped;
+  const filterBar = `<div class="wix-filter-bar"><button type="button" class="mini-btn owner-chip ${followUpScope === "all" ? "active" : ""}" data-followup-scope="all">All follow-ups (${allPending.length})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "mine" ? "active" : ""}" data-followup-scope="mine">${firstName}'s follow-ups (${myCount})</button><button type="button" class="mini-btn owner-chip ${followUpScope === "unclaimed" ? "active" : ""}" data-followup-scope="unclaimed">🔓 Unclaimed follow-ups (${unclaimedCount})</button></div><div class="wix-filter-bar"><button type="button" class="mini-btn owner-chip ${followUpUrgency === "all" ? "active" : ""}" data-followup-urgency="all">All urgency (${scoped.length})</button><button type="button" class="mini-btn owner-chip ${followUpUrgency === "overdue" ? "active" : ""}" data-followup-urgency="overdue">🔥 Overdue (${scoped.filter(overdue).length})</button><button type="button" class="mini-btn owner-chip ${followUpUrgency === "2h" ? "active" : ""}" data-followup-urgency="2h">⚡ Next 2 hours (${scoped.filter(isNext2h).length})</button><button type="button" class="mini-btn owner-chip ${followUpUrgency === "today" ? "active" : ""}" data-followup-urgency="today">📅 Today (${scoped.filter(isDueToday).length})</button><button type="button" class="mini-btn owner-chip ${followUpUrgency === "tomorrow" ? "active" : ""}" data-followup-urgency="tomorrow">🌅 Tomorrow (${scoped.filter(isTomorrow).length})</button></div>`;
   const overdueList = all.filter(overdue);
   const todayList = all.filter(isDueToday);
   const upcomingList = all.filter((l) => !overdue(l) && !isDueToday(l));
@@ -1550,6 +1618,53 @@ function bind() {
       } else if (el.dataset.followupScope) {
         followUpScope = el.dataset.followupScope;
         render();
+      } else if (el.dataset.followupUrgency) {
+        followUpUrgency = el.dataset.followupUrgency;
+        render();
+      } else if (el.dataset.openTpl) {
+        openTemplatePicker(el.dataset.openTpl, el.dataset.tplChannel || "whatsapp");
+      } else if (el.dataset.copyContact) {
+        try {
+          await navigator.clipboard.writeText(el.dataset.copyContact);
+          toast("Copied: " + el.dataset.copyContact);
+        } catch {
+          toast("Contact: " + el.dataset.copyContact);
+        }
+      } else if (el.id === "bulk-clear-btn") {
+        selectedLeadIds.clear();
+        refreshLeadList();
+      } else if (el.dataset.bulkAction) {
+        const action = el.dataset.bulkAction;
+        const ids = Array.from(selectedLeadIds);
+        if (!ids.length) return;
+        if (action === "delete" && !el.dataset.confirm) {
+          el.dataset.confirm = "1";
+          el.textContent = `Confirm delete (${ids.length})`;
+          return;
+        }
+        const body = { ids, action };
+        if (action === "stage") body.stage = $("#bulk-stage-select")?.value || "";
+        if (action === "followUp") {
+          const val = $("#bulk-followup-input")?.value || "";
+          body.followUpAt = val ? new Date(val).toISOString() : "";
+        }
+        el.disabled = true;
+        const res = await api("/leads/bulk-action", "POST", body);
+        selectedLeadIds.clear();
+        await refresh();
+        toast(`Updated ${res.count || ids.length} lead(s)`);
+      } else if (el.dataset.quickSnoozeHours) {
+        const l = state.leads.find((x) => x.id === el.dataset.quickSnoozeHours);
+        if (!l) return;
+        el.disabled = true;
+        const hours = Number(el.dataset.hours || 2);
+        const nextFollowUp = new Date(Date.now() + hours * 3600000).toISOString();
+        await api("/leads/" + l.id, "PATCH", {
+          followUpAt: nextFollowUp,
+          updatedAt: l.updatedAt,
+        });
+        await refresh();
+        toast(`Follow-up rescheduled +${hours}h`);
       } else if (el.dataset.ownerChip !== undefined) {
         ownerFilter = el.dataset.ownerChip;
         leadPage = 1;
@@ -1600,6 +1715,9 @@ function bind() {
             break;
           case "customize-fields":
             openCustomizeFields();
+            break;
+          case "manage-templates":
+            openManageTemplates();
             break;
           case "notifications":
             notifOpen = !notifOpen;
@@ -1766,6 +1884,32 @@ function bind() {
     if (e.key === "Enter" && e.target?.id === "page-jump-input") {
       e.preventDefault();
       app.querySelector('[data-action="jump-page"]')?.click();
+    } else if (
+      e.key === "/" &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName) &&
+      modal.hidden
+    ) {
+      const s = $("#search") || $("#pipeline-search");
+      if (s) {
+        e.preventDefault();
+        s.focus();
+      }
+    }
+  });
+  app.addEventListener("change", (e) => {
+    if (e.target?.id === "select-all-leads") {
+      const checked = e.target.checked;
+      app.querySelectorAll(".lead-select-cb").forEach((cb) => {
+        if (checked) selectedLeadIds.add(cb.dataset.selectLead);
+        else selectedLeadIds.delete(cb.dataset.selectLead);
+        cb.checked = checked;
+      });
+      if ($("#bulk-bar-wrap")) $("#bulk-bar-wrap").innerHTML = bulkActionBar();
+    } else if (e.target?.classList?.contains("lead-select-cb")) {
+      const id = e.target.dataset.selectLead;
+      if (e.target.checked) selectedLeadIds.add(id);
+      else selectedLeadIds.delete(id);
+      if ($("#bulk-bar-wrap")) $("#bulk-bar-wrap").innerHTML = bulkActionBar();
     }
   });
   $("#website-config-form")?.addEventListener("submit", async (e) => {
@@ -2380,9 +2524,10 @@ function openLead(id, prefill = null) {
   const tel = telHref(l.phone);
   const wa = waHref(l.phone);
   const mail = l.email ? "mailto:" + l.email : "";
+  const copyVal = l.phone || l.email || "";
   const quickContact =
-    id && (tel || wa || mail)
-      ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${wa ? `<a class="chip-link" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>` : ""}${mail ? `<a class="chip-link" href="${esc(mail)}">✉ Email</a>` : ""}</div>`
+    id && (tel || wa || mail || copyVal)
+      ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${wa ? `<button type="button" class="chip-link" id="open-wa-tpl">💬 WhatsApp</button>` : ""}${mail ? `<button type="button" class="chip-link" id="open-email-tpl">✉ Email</button>` : ""}${copyVal ? `<button type="button" class="chip-link" id="copy-lead-contact">📋 Copy</button>` : ""}</div>`
       : "";
   const metaStrip = id
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}${l.websiteName || l.source === "Website" ? ` · Website: <strong>🌐 ${esc(l.websiteName || "Website")}</strong>` : ""}</div>`
@@ -2451,11 +2596,15 @@ function openLead(id, prefill = null) {
     ? `<div class="cf-builder"><div class="cf-builder-actions"><button type="button" class="mini-btn" id="add-cf-toggle">＋ Add your own field</button><button type="button" class="mini-btn" id="customize-fields-btn">⚙ Customize fields</button></div><div id="add-cf-box" class="cf-box" hidden><input type="text" id="new-cf-label" maxlength="60" placeholder="Field name (e.g. Location, Budget, Role)" aria-label="New field name"><select id="new-cf-type" aria-label="New field type"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="textarea">Long text</option></select><label class="cf-chk"><input type="checkbox" id="new-cf-required"> Mandatory</label><button type="button" class="primary mini-btn" id="save-cf-btn">Add field</button><button type="button" class="mini-btn" id="cancel-cf-btn">Cancel</button></div></div>`
     : "";
   const isUnclaimedForRecruiter = Boolean(id && !l.ownerId && isPoolLead(l) && !admin);
+  const outcomeBar =
+    id && !isUnclaimedForRecruiter && can("logActivities")
+      ? `<div class="outcome-bar"><span class="sub small">1-click outcome:</span><button type="button" class="mini-btn outcome-chip" data-outcome="interested">📞 Answered — Interested</button><button type="button" class="mini-btn outcome-chip" data-outcome="no-answer">📵 No Answer (+1d 11 AM)</button><button type="button" class="mini-btn outcome-chip" data-outcome="busy">⏳ Busy / Callback (+2h)</button><button type="button" class="mini-btn outcome-chip" data-outcome="proposal">📤 Info / Proposal Sent (+2d)</button></div>`
+      : "";
   const claimBanner = isUnclaimedForRecruiter
     ? `<div class="claim-banner" id="claim-banner"><div><strong>🔓 Unclaimed Lead</strong><div class="sub small">Previewing lead — click <strong>Claim lead</strong> to assign it to yourself. Closing with ✕ leaves it unclaimed.</div></div><button type="button" class="primary" id="claim-lead-btn">🔓 Claim lead</button></div>`
     : "";
   show(
-    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${claimBanner}${metaStrip}${wonDetailsSummary}${quickContact}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderSelect("source", `<option value="">Select source</option>${options(["Website", "WhatsApp", "LinkedIn", "Cold Call", "Email", "Follow-up"], l.source === "Inbound Email" ? "Email" : l.source || "")}`)}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
+    `<div class="modalhead"><div><div class="eyebrow">${id ? "RELATIONSHIP DETAILS" : "A NEW OPPORTUNITY"}</div><h1>${id ? esc(leadTitle(l)) : "Start a conversation."}</h1></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody">${claimBanner}${metaStrip}${wonDetailsSummary}${quickContact}${outcomeBar}<div id="dup-warning" class="dup-warning" hidden></div><form id="lead-form"><div class="formgrid">${renderInput("name", l.name)}${renderInput("company", l.company)}${renderSelect("service", `<option value="">Select service</option>${options(["Recruitment", "BGV"], l.service || "")}`)}${renderInput("email", l.email, "email")}${renderInput("phone", l.phone, "tel")}${admin ? renderInput("value", l.value, "number") : ""}${renderSelect("source", `<option value="">Select source</option>${options(["Website", "WhatsApp", "LinkedIn", "Cold Call", "Email", "Follow-up"], l.source === "Inbound Email" ? "Email" : l.source || "")}`)}${renderSelect("stage", options(state.stages, l.stage))}${renderSelect("priority", options(["Low", "Medium", "High"], l.priority))}${
       admin
         ? renderSelect(
             "ownerId",
@@ -2598,7 +2747,14 @@ function openLead(id, prefill = null) {
       if (btn.isConnected) btn.disabled = false;
     }
   });
+  const normDupName = (s) =>
+    String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
   const checkDuplicate = () => {
+    const nameVal = normDupName(
+      modal.querySelector('#lead-form [name="name"]')?.value ||
+        modal.querySelector('#lead-form [name="company"]')?.value ||
+        "",
+    );
     const emailVal = (
       modal.querySelector('#lead-form [name="email"]')?.value || ""
     )
@@ -2607,28 +2763,37 @@ function openLead(id, prefill = null) {
     const phoneVal = normPhone(
       modal.querySelector('#lead-form [name="phone"]')?.value || "",
     );
-    const matches = state.leads.filter(
-      (other) =>
-        other.id !== id &&
-        ((emailVal &&
-          String(other.email || "").toLowerCase() === emailVal) ||
-          (phoneVal && normPhone(other.phone) === phoneVal)),
-    );
+    const matches = state.leads.filter((other) => {
+      if (other.id === id) return false;
+      if (emailVal && String(other.email || "").trim().toLowerCase() === emailVal)
+        return true;
+      const otherName = normDupName(other.name || other.company);
+      if (nameVal && phoneVal && otherName === nameVal && normPhone(other.phone) === phoneVal)
+        return true;
+      return false;
+    });
     const box = $("#dup-warning");
     if (!box) return;
     if (!matches.length) {
       box.hidden = true;
-      box.textContent = "";
+      box.innerHTML = "";
     } else {
       box.hidden = false;
-      box.textContent =
-        "Possible duplicate lead: " +
-        matches
-          .slice(0, 3)
-          .map((m) => `${leadTitle(m)} (${m.stage}${m.archived ? ", archived" : ""})`)
-          .join(", ");
+      box.innerHTML = `<span>Possible duplicate lead: ${matches
+        .slice(0, 2)
+        .map((m) => `<strong>${esc(leadTitle(m))}</strong> (${esc(m.stage)}${m.archived ? ", archived" : ""})`)
+        .join(", ")}</span> <button type="button" class="mini-btn" data-open-dup="${esc(matches[0].id)}">Open Existing Lead →</button>`;
+      box.querySelector("[data-open-dup]")?.addEventListener("click", (ev) => {
+        openLead(ev.currentTarget.dataset.openDup);
+      });
     }
   };
+  modal
+    .querySelector('#lead-form [name="name"]')
+    ?.addEventListener("input", checkDuplicate);
+  modal
+    .querySelector('#lead-form [name="company"]')
+    ?.addEventListener("input", checkDuplicate);
   modal
     .querySelector('#lead-form [name="email"]')
     ?.addEventListener("input", checkDuplicate);
@@ -2636,6 +2801,67 @@ function openLead(id, prefill = null) {
     .querySelector('#lead-form [name="phone"]')
     ?.addEventListener("input", checkDuplicate);
   checkDuplicate();
+  $("#open-wa-tpl")?.addEventListener("click", () =>
+    openTemplatePicker(id, "whatsapp"),
+  );
+  $("#open-email-tpl")?.addEventListener("click", () =>
+    openTemplatePicker(id, "email"),
+  );
+  $("#copy-lead-contact")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(copyVal);
+      toast("Copied: " + copyVal);
+    } catch {
+      toast("Contact: " + copyVal);
+    }
+  });
+  modal.querySelectorAll("[data-outcome]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.outcome;
+      btn.disabled = true;
+      try {
+        let type = "call";
+        let text = "Call logged";
+        let nextFollowUp = "";
+        const tom11 = () => {
+          const d = new Date(Date.now() + 86400000);
+          d.setHours(11, 0, 0, 0);
+          return d.toISOString();
+        };
+        if (kind === "interested") {
+          text = "Call answered — Interested";
+        } else if (kind === "no-answer") {
+          text = "Called — No answer (auto follow-up set for tomorrow 11 AM)";
+          nextFollowUp = tom11();
+        } else if (kind === "busy") {
+          text = "Called — Busy / requested callback (+2h)";
+          nextFollowUp = new Date(Date.now() + 2 * 3600000).toISOString();
+        } else if (kind === "proposal") {
+          type = "note";
+          text = "Shared proposal / details (+2d follow-up)";
+          nextFollowUp = new Date(Date.now() + 2 * 86400000).toISOString();
+        }
+        const actRes = await api("/leads/" + id + "/activities", "POST", {
+          type,
+          text,
+          updatedAt: l.updatedAt,
+        });
+        let latestUpdated = actRes?.lead?.updatedAt || l.updatedAt;
+        if (nextFollowUp && can("editLeads")) {
+          await api("/leads/" + id, "PATCH", {
+            followUpAt: nextFollowUp,
+            updatedAt: latestUpdated,
+          });
+        }
+        await refresh();
+        openLead(id);
+        toast(text);
+      } catch (err) {
+        toast(err.message);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
+  });
 
   if (isUnclaimedForRecruiter || (id && !can("editLeads")))
     modal
@@ -3243,6 +3469,176 @@ function exportCsv() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Lead export downloaded");
+}
+function fillTemplateVars(str, l) {
+  return String(str || "")
+    .replace(/\{name\}/gi, l?.name || l?.company || "there")
+    .replace(/\{company\}/gi, l?.company || "your team")
+    .replace(/\{service\}/gi, l?.service || "our services")
+    .replace(/\{sender\}/gi, state.user?.name || "Orbitouch");
+}
+function openTemplatePicker(leadId, initialChannel = "whatsapp") {
+  const l = state.leads.find((x) => x.id === leadId);
+  if (!l) return;
+  let activeChannel = initialChannel === "email" ? "email" : "whatsapp";
+  const allTpls = Array.isArray(state.messageTemplates)
+    ? state.messageTemplates
+    : [];
+  const filteredTpls = () =>
+    allTpls.filter((t) => t.channel === "both" || t.channel === activeChannel);
+  const firstTpl = filteredTpls()[0] || allTpls[0] || {
+    id: "",
+    title: "Custom Message",
+    subject: "Regarding {service} – {company}",
+    body: "Hi {name}, reaching out from Orbitouch regarding {service} for {company}.",
+  };
+  let selectedTitle = firstTpl.title;
+  const renderPicker = () => {
+    const tpls = filteredTpls();
+    const waDigits = String(l.phone || "").replace(/\D/g, "");
+    const canWa = waDigits.length >= 7;
+    const canEmail = Boolean(l.email);
+    show(
+      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp" ${!canWa ? "disabled" : ""}>💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email" ${!canEmail ? "disabled" : ""}>✉ Email ${l.email ? `(${esc(l.email)})` : "(No email)"}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
+        .map(
+          (t, i) =>
+            `<button type="button" class="mini-btn tpl-chip ${i === 0 ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}${t.ownerId ? "" : " ★"}</button>`,
+        )
+        .join("")}</div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><label class="field wide">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(firstTpl.subject || "Regarding {service} for {company}", l))}"></label></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(firstTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><button type="submit" class="primary">${activeChannel === "whatsapp" ? "Open WhatsApp & Log →" : "Open Email & Log →"}</button></div></form></div>`,
+    );
+    modal.querySelectorAll("[data-switch-ch]").forEach((b) => {
+      b.onclick = () => {
+        activeChannel = b.dataset.switchCh;
+        renderPicker();
+      };
+    });
+    modal.querySelectorAll("[data-pick-tpl]").forEach((b) => {
+      b.onclick = () => {
+        const t = allTpls.find((x) => x.id === b.dataset.pickTpl);
+        if (!t) return;
+        selectedTitle = t.title;
+        modal.querySelectorAll("[data-pick-tpl]").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        if ($("#tpl-subject"))
+          $("#tpl-subject").value = fillTemplateVars(
+            t.subject || "Regarding {service} for {company}",
+            l,
+          );
+        if ($("#tpl-message"))
+          $("#tpl-message").value = fillTemplateVars(t.body, l);
+      };
+    });
+    $("#tpl-manage-btn").onclick = () => openManageTemplates(leadId, activeChannel);
+    $("#tpl-back-lead").onclick = () => openLead(leadId);
+    $("#tpl-save-custom").onclick = async () => {
+      const msg = ($("#tpl-message")?.value || "").trim();
+      if (!msg) return toast("Write a message first");
+      const title = prompt("Template button name (e.g. Already Sent Intro):");
+      if (!title || !title.trim()) return;
+      try {
+        const res = await api("/templates", "POST", {
+          title: title.trim(),
+          channel: activeChannel,
+          subject: $("#tpl-subject")?.value || "",
+          body: msg,
+        });
+        state.messageTemplates = res.messageTemplates || state.messageTemplates;
+        toast("Template saved to your list");
+        openTemplatePicker(leadId, activeChannel);
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    $("#tpl-send-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const msg = ($("#tpl-message")?.value || "").trim();
+      if (!msg) return;
+      const subj = ($("#tpl-subject")?.value || "").trim();
+      if (activeChannel === "whatsapp") {
+        const d = waDigits.length === 10 ? "91" + waDigits : waDigits;
+        window.open(
+          `https://wa.me/${d}?text=${encodeURIComponent(msg)}`,
+          "_blank",
+          "noopener,noreferrer",
+        );
+      } else {
+        window.location.href = `mailto:${encodeURIComponent(l.email)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+      }
+      if (can("logActivities") && (isAdmin() || l.ownerId === state.user.id)) {
+        try {
+          await api("/leads/" + l.id + "/activities", "POST", {
+            type: activeChannel === "whatsapp" ? "note" : "email",
+            text: `Sent ${activeChannel === "whatsapp" ? "WhatsApp" : "Email"} (${selectedTitle})`,
+            updatedAt: l.updatedAt,
+          });
+          await refresh();
+        } catch {}
+      }
+      modal.hidden = true;
+      toast(activeChannel === "whatsapp" ? "Opened WhatsApp & logged" : "Opened Email & logged");
+    };
+  };
+  renderPicker();
+}
+function openManageTemplates(returnLeadId = "", returnChannel = "whatsapp") {
+  const admin = isAdmin();
+  const tpls = Array.isArray(state.messageTemplates) ? state.messageTemplates : [];
+  show(
+    `<div class="modalhead"><div><div class="eyebrow">WHATSAPP &amp; EMAIL TEMPLATES</div><h2>Manage quick message templates</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><p class="sub small">${admin ? "As Admin, you can edit or delete team defaults and any recruiter's templates." : "Create and manage your own quick message buttons. Placeholders: {name}, {company}, {service}, {sender}."}</p><div class="tpl-manage-list">${tpls
+      .map((t) => {
+        const canEdit = admin || t.ownerId === state.user.id;
+        return `<div class="tpl-manage-card" data-tpl-row="${esc(t.id)}"><div class="tpl-manage-head"><strong>${esc(t.title)}</strong><span class="pill">${esc(t.channel)}</span><span class="sub small">${esc(t.ownerName || (t.ownerId ? "Recruiter" : "Team Default"))}</span></div>${canEdit ? `<div class="tpl-manage-fields"><input type="text" class="tpl-ed-title" value="${esc(t.title)}" placeholder="Button title"><select class="tpl-ed-ch"><option value="both" ${t.channel === "both" ? "selected" : ""}>Both</option><option value="whatsapp" ${t.channel === "whatsapp" ? "selected" : ""}>WhatsApp</option><option value="email" ${t.channel === "email" ? "selected" : ""}>Email</option></select><input type="text" class="tpl-ed-subj" value="${esc(t.subject || "")}" placeholder="Email subject"><textarea class="tpl-ed-body" rows="2">${esc(t.body)}</textarea></div><div class="actions"><button type="button" class="mini-btn" data-save-tpl="${esc(t.id)}">Save</button><button type="button" class="mini-btn danger-btn" data-del-tpl="${esc(t.id)}">Delete</button></div>` : `<div class="sub small">${esc(t.body)}</div>`}</div>`;
+      })
+      .join("")}</div><form id="new-tpl-form" class="sectiongap"><h3>Add new template</h3><div class="formgrid"><label class="field">Button title *<input name="title" required placeholder="e.g. Sent Proposal Follow-up"></label><label class="field">Channel<select name="channel"><option value="both">WhatsApp &amp; Email</option><option value="whatsapp">WhatsApp only</option><option value="email">Email only</option></select></label>${admin ? `<label class="field">Owner<select name="ownerId"><option value="">Team Default (All)</option>${state.users.filter((u) => u.active).map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></label>` : ""}<label class="field wide">Email subject (optional)<input name="subject" placeholder="Regarding {service} for {company}"></label><label class="field wide">Message *<textarea name="body" rows="3" required placeholder="Hi {name}, ..."></textarea></label></div><div class="modalfoot">${returnLeadId ? `<button type="button" id="tpl-mgr-back">← Back to message picker</button>` : "<span></span>"}<button type="submit" class="primary">Add template →</button></div></form></div>`,
+  );
+  if ($("#tpl-mgr-back"))
+    $("#tpl-mgr-back").onclick = () => openTemplatePicker(returnLeadId, returnChannel);
+  modal.querySelectorAll("[data-save-tpl]").forEach((btn) => {
+    btn.onclick = async () => {
+      const row = btn.closest("[data-tpl-row]");
+      btn.disabled = true;
+      try {
+        const res = await api("/templates/" + btn.dataset.saveTpl, "PATCH", {
+          title: row.querySelector(".tpl-ed-title")?.value || "",
+          channel: row.querySelector(".tpl-ed-ch")?.value || "both",
+          subject: row.querySelector(".tpl-ed-subj")?.value || "",
+          body: row.querySelector(".tpl-ed-body")?.value || "",
+        });
+        state.messageTemplates = res.messageTemplates || state.messageTemplates;
+        toast("Template updated");
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    };
+  });
+  modal.querySelectorAll("[data-del-tpl]").forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const res = await api("/templates/" + btn.dataset.delTpl, "DELETE", {});
+        state.messageTemplates = res.messageTemplates || state.messageTemplates;
+        toast("Template removed");
+        openManageTemplates(returnLeadId, returnChannel);
+      } catch (err) {
+        toast(err.message);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    };
+  });
+  $("#new-tpl-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const b = Object.fromEntries(new FormData(ev.target));
+    try {
+      const res = await api("/templates", "POST", b);
+      state.messageTemplates = res.messageTemplates || state.messageTemplates;
+      toast("Template added");
+      openManageTemplates(returnLeadId, returnChannel);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
 }
 refresh().catch((err) => {
   if (err.status !== 401) login(err.message);

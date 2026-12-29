@@ -600,6 +600,61 @@ function findExactDuplicateLead(db, candidate, excludeId = "") {
     ) || null
   );
 }
+const DEFAULT_MESSAGE_TEMPLATES = [
+  {
+    id: "tpl-first-intro",
+    title: "First Intro (Nothing Sent)",
+    channel: "both",
+    subject: "Regarding {service} support for {company}",
+    body: "Hi {name}, this is {sender} from Orbitouch. We help organizations like {company} with {service}. Would love to connect for 2 minutes to understand your requirements.",
+    ownerId: "",
+    ownerName: "Team Default",
+  },
+  {
+    id: "tpl-already-sent",
+    title: "Already Sent (Follow-up)",
+    channel: "both",
+    subject: "Following up on {service} details – {company}",
+    body: "Hi {name}, following up on the {service} details/proposal we shared earlier for {company}. Please let me know if you had a chance to review or if you need any updates.",
+    ownerId: "",
+    ownerName: "Team Default",
+  },
+  {
+    id: "tpl-pending-info",
+    title: "Details / Docs Pending",
+    channel: "both",
+    subject: "Quick reminder: Pending details for {company}",
+    body: "Hi {name}, gentle reminder — we are awaiting the pending details/documents from {company} so we can proceed smoothly with {service}. Please share when convenient.",
+    ownerId: "",
+    ownerName: "Team Default",
+  },
+  {
+    id: "tpl-callback",
+    title: "Missed Call / Callback",
+    channel: "both",
+    subject: "Tried reaching you – {company}",
+    body: "Hi {name}, tried calling you regarding {service} for {company}. Please let me know a convenient time to connect today.",
+    ownerId: "",
+    ownerName: "Team Default",
+  },
+];
+function ensureMessageTemplates(db) {
+  if (!Array.isArray(db.messageTemplates) || !db.messageTemplates.length) {
+    const now = stamp();
+    db.messageTemplates = DEFAULT_MESSAGE_TEMPLATES.map((t) => ({
+      ...t,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    return true;
+  }
+  return false;
+}
+function templatesForUser(db, user) {
+  const list = Array.isArray(db.messageTemplates) ? db.messageTemplates : [];
+  if (user.role === "admin") return list;
+  return list.filter((t) => !t.ownerId || t.ownerId === user.id);
+}
 function createWebsiteLead(db, website, parsed, actorLabel = "Website Form") {
   const explicitOwner = website.defaultOwnerId
     ? db.users.find((u) => u.active && u.id === website.defaultOwnerId)
@@ -992,12 +1047,15 @@ const apiRoutes = [
   [/^\/api\/users\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/custom-fields$/, ["POST"]],
   [/^\/api\/custom-fields\/[^/]+$/, ["PATCH", "DELETE"]],
+  [/^\/api\/templates$/, ["POST"]],
+  [/^\/api\/templates\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/field-config$/, ["PATCH"]],
   [/^\/api\/won-config\/(recruitment|bgv)$/, ["PATCH"]],
   [/^\/api\/won-custom-fields\/(recruitment|bgv)$/, ["POST"]],
   [/^\/api\/won-custom-fields\/(recruitment|bgv)\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads$/, ["POST"]],
   [/^\/api\/leads\/bulk$/, ["POST"]],
+  [/^\/api\/leads\/bulk-action$/, ["POST"]],
   [/^\/api\/leads\/[^/]+$/, ["PATCH", "DELETE"]],
   [/^\/api\/leads\/[^/]+\/claim$/, ["POST"]],
   [/^\/api\/leads\/[^/]+\/unclaim$/, ["POST"]],
@@ -1527,7 +1585,8 @@ const handler = async (req, res) => {
     if (route === "/api/workspace" && method === "GET") {
       const { config: siteCfg, changed: siteCfgChanged } = ensureWebsiteConfig(db);
       const { config: pushCfg, changed: pushCfgChanged } = ensurePushConfig(db);
-      if ((siteCfgChanged && user.role === "admin") || pushCfgChanged) {
+      const tplSeeded = ensureMessageTemplates(db);
+      if ((siteCfgChanged && user.role === "admin") || pushCfgChanged || tplSeeded) {
         try {
           await persist(db);
         } catch {}
@@ -1537,6 +1596,7 @@ const handler = async (req, res) => {
         stages,
         fieldConfig: resolvedFieldConfig(db),
         customFields: Array.isArray(db.customFields) ? db.customFields : [],
+        messageTemplates: templatesForUser(db, user),
         wonConfig: resolvedWonConfig(db),
         wonCustomFields: {
           recruitment: Array.isArray(db.wonCustomFields?.recruitment)
@@ -1932,6 +1992,102 @@ const handler = async (req, res) => {
       await persist(db);
       return reply(200, { customFields: db.customFields });
     }
+    if (route === "/api/templates" && req.method === "POST") {
+      ensureMessageTemplates(db);
+      const title = text(payload.title, 60);
+      const body = text(payload.body, 2000);
+      const subject = text(payload.subject, 160);
+      const channel = ["both", "whatsapp", "email"].includes(payload.channel)
+        ? payload.channel
+        : "both";
+      if (!title) fail(400, "Template title is required");
+      if (!body) fail(400, "Template message is required");
+      if (db.messageTemplates.length >= 60)
+        fail(400, "Maximum 60 templates reached");
+      let ownerId = user.id;
+      let ownerName = user.name;
+      if (user.role === "admin" && payload.ownerId !== undefined) {
+        const reqOwner = text(payload.ownerId, 80);
+        if (!reqOwner) {
+          ownerId = "";
+          ownerName = "Team Default";
+        } else {
+          const targetUser = db.users.find((u) => u.id === reqOwner);
+          if (!targetUser) fail(404, "Target user not found");
+          ownerId = targetUser.id;
+          ownerName = targetUser.name;
+        }
+      }
+      const now = stamp();
+      const tpl = {
+        id: crypto.randomUUID(),
+        title,
+        channel,
+        subject,
+        body,
+        ownerId,
+        ownerName,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.messageTemplates.push(tpl);
+      audit(db, user, "Added message template " + title);
+      await persist(db);
+      return reply(201, { template: tpl, messageTemplates: templatesForUser(db, user) });
+    }
+    if (/^\/api\/templates\/[^/]+$/.test(route) && req.method === "PATCH") {
+      ensureMessageTemplates(db);
+      const id = route.split("/")[3];
+      const tpl = db.messageTemplates.find((t) => t.id === id);
+      if (!tpl) fail(404, "Template not found");
+      if (user.role !== "admin" && tpl.ownerId !== user.id)
+        fail(403, "You can only edit your own templates");
+      if (payload.title !== undefined) {
+        const title = text(payload.title, 60);
+        if (!title) fail(400, "Template title is required");
+        tpl.title = title;
+      }
+      if (payload.body !== undefined) {
+        const body = text(payload.body, 2000);
+        if (!body) fail(400, "Template message is required");
+        tpl.body = body;
+      }
+      if (payload.subject !== undefined) tpl.subject = text(payload.subject, 160);
+      if (payload.channel !== undefined) {
+        if (!["both", "whatsapp", "email"].includes(payload.channel))
+          fail(400, "Invalid template channel");
+        tpl.channel = payload.channel;
+      }
+      if (user.role === "admin" && payload.ownerId !== undefined) {
+        const reqOwner = text(payload.ownerId, 80);
+        if (!reqOwner) {
+          tpl.ownerId = "";
+          tpl.ownerName = "Team Default";
+        } else {
+          const targetUser = db.users.find((u) => u.id === reqOwner);
+          if (!targetUser) fail(404, "Target user not found");
+          tpl.ownerId = targetUser.id;
+          tpl.ownerName = targetUser.name;
+        }
+      }
+      tpl.updatedAt = stamp();
+      audit(db, user, "Updated message template " + tpl.title);
+      await persist(db);
+      return reply(200, { template: tpl, messageTemplates: templatesForUser(db, user) });
+    }
+    if (/^\/api\/templates\/[^/]+$/.test(route) && req.method === "DELETE") {
+      ensureMessageTemplates(db);
+      const id = route.split("/")[3];
+      const idx = db.messageTemplates.findIndex((t) => t.id === id);
+      if (idx === -1) fail(404, "Template not found");
+      const tpl = db.messageTemplates[idx];
+      if (user.role !== "admin" && tpl.ownerId !== user.id)
+        fail(403, "You can only delete your own templates");
+      db.messageTemplates.splice(idx, 1);
+      audit(db, user, "Removed message template " + tpl.title);
+      await persist(db);
+      return reply(200, { messageTemplates: templatesForUser(db, user) });
+    }
     if (route === "/api/users" && req.method === "POST") {
       if (user.role !== "admin") fail(403, "Administrator access required");
       const b = payload;
@@ -2231,6 +2387,92 @@ const handler = async (req, res) => {
         skippedPersonal,
         leads: created.map((l) => leadForUser(l, user)),
       });
+    }
+    if (route === "/api/leads/bulk-action" && req.method === "POST") {
+      const b = payload;
+      const ids = Array.isArray(b.ids)
+        ? [...new Set(b.ids.map((x) => text(x, 80)).filter(Boolean))]
+        : [];
+      if (!ids.length || ids.length > 200)
+        fail(400, "Select between 1 and 200 leads");
+      const action = text(b.action, 30);
+      if (!["stage", "followUp", "unclaim", "delete"].includes(action))
+        fail(400, "Invalid bulk action");
+      if (action === "unclaim" && user.role !== "admin")
+        fail(403, "Administrator access required to unclaim leads");
+      if (action === "delete") requirePermission(user, "archiveLeads");
+      if (action === "stage" || action === "followUp")
+        requirePermission(user, "editLeads");
+      let stageVal = "";
+      if (action === "stage") {
+        stageVal = text(b.stage, 40);
+        if (!stages.includes(stageVal)) fail(400, "Invalid pipeline stage");
+      }
+      let followUpVal = "";
+      if (action === "followUp" && b.followUpAt) {
+        const d = new Date(b.followUpAt);
+        if (Number.isNaN(d.getTime())) fail(400, "Invalid follow-up date");
+        followUpVal = d.toISOString();
+      }
+      const idSet = new Set(ids);
+      const targets = db.leads.filter((l) => idSet.has(l.id));
+      for (const l of targets) {
+        if (user.role !== "admin" && l.ownerId !== user.id)
+          fail(403, "You do not have access to one or more selected leads");
+      }
+      let count = 0;
+      const updated = [];
+      if (action === "delete") {
+        const before = db.leads.length;
+        db.leads = db.leads.filter((l) => !idSet.has(l.id));
+        count = before - db.leads.length;
+      } else {
+        for (const l of targets) {
+          const at = stamp(l.updatedAt);
+          if (action === "stage") {
+            if (l.stage !== stageVal) {
+              l.activities.unshift({
+                id: crypto.randomUUID(),
+                type: "stage",
+                text: `Moved stage from ${l.stage} to ${stageVal} (bulk)`,
+                actor: user.name,
+                time: at,
+              });
+              l.stage = stageVal;
+            }
+          } else if (action === "followUp") {
+            l.followUpAt = followUpVal;
+            l.followUpReminderAt = "";
+            l.activities.unshift({
+              id: crypto.randomUUID(),
+              type: "follow-up",
+              text: followUpVal
+                ? `Bulk scheduled follow-up for ${followUpVal}`
+                : "Cleared follow-up (bulk)",
+              actor: user.name,
+              time: at,
+            });
+          } else if (action === "unclaim") {
+            l.ownerId = "";
+            l.unclaimedPool = true;
+            l.claimedBy = "";
+            l.claimedAt = "";
+            l.activities.unshift({
+              id: crypto.randomUUID(),
+              type: "note",
+              text: `Returned to Unclaimed Pool by ${user.name} (bulk)`,
+              actor: user.name,
+              time: at,
+            });
+          }
+          l.updatedAt = at;
+          updated.push(leadForUser(l, user));
+          count++;
+        }
+      }
+      audit(db, user, `Bulk ${action} on ${count} lead(s)`);
+      await persist(db);
+      return reply(200, { ok: true, count, action, leads: updated });
     }
     if (route === "/api/leads" && req.method === "POST") {
       requirePermission(user, "createLeads");

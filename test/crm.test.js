@@ -1994,4 +1994,92 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
   );
   assert.equal(npDup.status, 409);
   await request(`/leads/${npLead.data.lead.id}`, "DELETE", {}, rec1Cookie);
+
+  // Message templates: recruiter can create/edit/delete own, cannot edit team default; admin can edit any
+  const wsRec = await request("/workspace", "GET", undefined, rec1Cookie);
+  assert.ok(wsRec.data.messageTemplates.length >= 4);
+  const defaultTpl = wsRec.data.messageTemplates.find((t) => !t.ownerId);
+  assert.ok(defaultTpl);
+  const recEditDefault = await request(
+    `/templates/${defaultTpl.id}`,
+    "PATCH",
+    { title: "Hacked" },
+    rec1Cookie,
+  );
+  assert.equal(recEditDefault.status, 403);
+
+  const recCreateTpl = await request(
+    "/templates",
+    "POST",
+    { title: "Recruiter Custom", channel: "whatsapp", body: "Hi {name}!" },
+    rec1Cookie,
+  );
+  assert.equal(recCreateTpl.status, 201);
+  const recTplId = recCreateTpl.data.template.id;
+  const recEditOwn = await request(
+    `/templates/${recTplId}`,
+    "PATCH",
+    { title: "Recruiter Updated" },
+    rec1Cookie,
+  );
+  assert.equal(recEditOwn.status, 200);
+  const adminEditRec = await request(
+    `/templates/${recTplId}`,
+    "PATCH",
+    { title: "Admin Edited Recruiter Template" },
+    admin,
+  );
+  assert.equal(adminEditRec.status, 200);
+  const adminDelRec = await request(
+    `/templates/${recTplId}`,
+    "DELETE",
+    {},
+    admin,
+  );
+  assert.equal(adminDelRec.status, 200);
+
+  // Bulk lead actions: stage, followUp, unclaim, delete
+  const b1 = await request(
+    "/leads",
+    "POST",
+    { name: "Bulk One", email: "b1@company.in" },
+    rec1Cookie,
+  );
+  const b2 = await request(
+    "/leads",
+    "POST",
+    { name: "Bulk Two", email: "b2@company.in" },
+    rec1Cookie,
+  );
+  const bulkStage = await request(
+    "/leads/bulk-action",
+    "POST",
+    { ids: [b1.data.lead.id, b2.data.lead.id], action: "stage", stage: "Proposal" },
+    rec1Cookie,
+  );
+  assert.equal(bulkStage.status, 200);
+  assert.equal(bulkStage.data.count, 2);
+  assert.equal(bulkStage.data.leads[0].stage, "Proposal");
+  const recUnclaim = await request(
+    "/leads/bulk-action",
+    "POST",
+    { ids: [b1.data.lead.id], action: "unclaim" },
+    rec1Cookie,
+  );
+  assert.equal(recUnclaim.status, 403);
+  const adminUnclaim = await request(
+    "/leads/bulk-action",
+    "POST",
+    { ids: [b1.data.lead.id], action: "unclaim" },
+    admin,
+  );
+  assert.equal(adminUnclaim.status, 200);
+  const bulkDel = await request(
+    "/leads/bulk-action",
+    "POST",
+    { ids: [b1.data.lead.id, b2.data.lead.id], action: "delete" },
+    admin,
+  );
+  assert.equal(bulkDel.status, 200);
+  assert.equal(bulkDel.data.count, 2);
 });
