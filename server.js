@@ -1146,6 +1146,9 @@ const handler = async (req, res) => {
         "/favicon.svg": "favicon.svg",
         "/docs/OrbiTouch-Corporate-Profile.pdf": "docs/OrbiTouch-Corporate-Profile.pdf",
         "/docs/OrbiTouch-Recruitment-MSA.pdf": "docs/OrbiTouch-Recruitment-MSA.pdf",
+        "/docs/OrbitVerify-Company-Profile.pdf": "docs/OrbitVerify-Company-Profile.pdf",
+        "/docs/OrbitVerify-Sample-Agreement.pdf": "docs/OrbitVerify-Sample-Agreement.pdf",
+        "/docs/OrbitVerify-Sample-Report.pdf": "docs/OrbitVerify-Sample-Report.pdf",
       };
       const file = routes.pageFor(route) ? "index.html" : files[route];
       if (!file) return reply(404, { error: "Not found" });
@@ -2078,7 +2081,10 @@ const handler = async (req, res) => {
       const title = text(payload.title, 60);
       const body = text(payload.body, 4000);
       const subject = text(payload.subject, 160);
-      const htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 12000) : "";
+      const htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 20000) : "";
+      const serviceFilter = ["BGV", "Recruitment"].includes(payload.serviceFilter)
+        ? payload.serviceFilter
+        : "";
       const attachments = Array.isArray(payload.attachments)
         ? payload.attachments
             .slice(0, 5)
@@ -2114,6 +2120,7 @@ const handler = async (req, res) => {
         subject,
         body,
         ...(htmlBody ? { htmlBody } : {}),
+        ...(serviceFilter ? { serviceFilter } : {}),
         ...(attachments.length ? { attachments } : {}),
         ownerId,
         ownerName,
@@ -2143,7 +2150,12 @@ const handler = async (req, res) => {
         tpl.body = body;
       }
       if (payload.htmlBody !== undefined) {
-        tpl.htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 12000) : "";
+        tpl.htmlBody = typeof payload.htmlBody === "string" ? payload.htmlBody.slice(0, 20000) : "";
+      }
+      if (payload.serviceFilter !== undefined) {
+        tpl.serviceFilter = ["BGV", "Recruitment"].includes(payload.serviceFilter)
+          ? payload.serviceFilter
+          : "";
       }
       if (payload.subject !== undefined) tpl.subject = text(payload.subject, 160);
       if (payload.channel !== undefined) {

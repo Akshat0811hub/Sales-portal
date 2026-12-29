@@ -1435,7 +1435,7 @@ function table(leads, compact = false) {
       const title = leadTitle(l);
       const lockedPool = !l.ownerId && !admin && isPoolLead(l);
       const contactLinks =
-        `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call</a>` : ""}${wa ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="whatsapp">💬 WhatsApp</button>` : ""}<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="email">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" data-copy-contact="${esc(copyVal)}" title="Copy ${esc(copyVal)}">📋 Copy</button>` : ""}</div>`;
+        `<div class="contact-links">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call</a>` : ""}${wa && l.service !== "BGV" ? `<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="whatsapp">💬 WhatsApp</button>` : ""}<button type="button" class="chip-link" data-open-tpl="${l.id}" data-tpl-channel="email">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" data-copy-contact="${esc(copyVal)}" title="Copy ${esc(copyVal)}">📋 Copy</button>` : ""}</div>`;
       const webBadge =
         l.websiteName || l.source === "Website"
           ? `<span class="pill website-pill">🌐 ${esc(l.websiteName || "Website")}</span>`
@@ -2528,7 +2528,7 @@ function openLead(id, prefill = null) {
   const mail = l.email ? "mailto:" + l.email : "";
   const copyVal = l.phone || l.email || "";
   const quickContact = id
-    ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}<button type="button" class="chip-link" id="open-wa-tpl">💬 WhatsApp</button><button type="button" class="chip-link" id="open-email-tpl">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" id="copy-lead-contact">📋 Copy</button>` : ""}</div>`
+    ? `<div class="quick-contact">${tel ? `<a class="chip-link" href="${esc(tel)}">📞 Call ${esc(l.phone)}</a>` : ""}${l.service !== "BGV" ? '<button type="button" class="chip-link" id="open-wa-tpl">💬 WhatsApp</button>' : ""}<button type="button" class="chip-link" id="open-email-tpl">✉ Email</button>${copyVal ? `<button type="button" class="chip-link" id="copy-lead-contact">📋 Copy</button>` : ""}</div>`
     : "";
   const metaStrip = id
     ? `<div class="lead-meta">Created: <strong>${esc(date(l.createdAt))}</strong> · Updated: <strong>${esc(date(l.updatedAt))}</strong>${l.closedAt ? ` · Closed: <strong>${esc(date(l.closedAt))}</strong>` : ""}${l.websiteName || l.source === "Website" ? ` · Website: <strong>🌐 ${esc(l.websiteName || "Website")}</strong>` : ""}</div>`
@@ -3481,18 +3481,25 @@ function fillTemplateVars(str, l) {
 function openTemplatePicker(leadId, initialChannel = "whatsapp") {
   const l = state.leads.find((x) => x.id === leadId);
   if (!l) return;
-  let activeChannel = initialChannel === "email" ? "email" : "whatsapp";
+  const isBgvLead = l.service === "BGV";
+  let activeChannel = isBgvLead ? "email" : initialChannel === "email" ? "email" : "whatsapp";
   const allTpls = Array.isArray(state.messageTemplates)
     ? state.messageTemplates
     : [];
-  const filteredTpls = () =>
-    allTpls
-      .filter((t) => t.channel === "both" || t.channel === activeChannel)
-      .sort((a, b) => {
-        const aOwn = a.ownerId === state.user?.id ? 0 : 1;
-        const bOwn = b.ownerId === state.user?.id ? 0 : 1;
-        return aOwn - bOwn;
-      });
+  const filteredTpls = () => {
+    const byChannel = allTpls.filter(
+      (t) => t.channel === "both" || t.channel === activeChannel,
+    );
+    const byService = isBgvLead
+      ? byChannel.filter((t) => t.serviceFilter === "BGV")
+      : byChannel.filter((t) => t.serviceFilter !== "BGV");
+    const list = byService.length ? byService : byChannel;
+    return list.sort((a, b) => {
+      const aOwn = a.ownerId === state.user?.id ? 0 : 1;
+      const bOwn = b.ownerId === state.user?.id ? 0 : 1;
+      return aOwn - bOwn;
+    });
+  };
   const fallbackTpl = {
     id: "",
     title: "Custom Message",
@@ -3538,7 +3545,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       const atts = Array.isArray(selectedTpl?.attachments) ? selectedTpl.attachments : [];
       if (activeChannel === "email" && atts.length) {
         attWrap.hidden = false;
-        attWrap.innerHTML = `<div class="tpl-attach-head"><strong>📎 Attached Documents (${atts.length} PDFs)</strong><button type="button" class="mini-btn" id="tpl-dl-all">⬇ Download Both PDFs</button></div><div class="tpl-attach-list">${atts.map((a) => `<a class="chip-link" href="${esc(a.url)}" download="${esc(a.name)}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`).join("")}</div><div class="sub small">Browser mailto cannot auto-attach local files — click <strong>Download Both PDFs</strong> to attach them in Gmail/Outlook.</div>`;
+        attWrap.innerHTML = `<div class="tpl-attach-head"><strong>📎 Attached Documents (${atts.length} PDFs)</strong><button type="button" class="mini-btn" id="tpl-dl-all">⬇ Download All (${atts.length} PDFs)</button></div><div class="tpl-attach-list">${atts.map((a) => `<a class="chip-link" href="${esc(a.url)}" download="${esc(a.name)}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`).join("")}</div>`;
         $("#tpl-dl-all").onclick = () => {
           atts.forEach((a, idx) => {
             setTimeout(() => {
@@ -3584,7 +3591,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
     const waDigits = String(l.phone || "").replace(/\D/g, "");
     const canWa = waDigits.length >= 7;
     show(
-      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar"><button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp">💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button><button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email">✉ Email ${l.email ? `(${esc(l.email)})` : ""}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
+      `<div class="modalhead"><div><div class="eyebrow">QUICK MESSAGE TEMPLATES</div><h2>${esc(leadTitle(l))}</h2></div><button data-close aria-label="Close dialog">✕</button></div><div class="modalbody"><div class="tpl-channel-bar">${isBgvLead ? "" : `<button type="button" class="mini-btn owner-chip ${activeChannel === "whatsapp" ? "active" : ""}" data-switch-ch="whatsapp">💬 WhatsApp ${l.phone ? `(${esc(l.phone)})` : "(No phone)"}</button>`}<button type="button" class="mini-btn owner-chip ${activeChannel === "email" ? "active" : ""}" data-switch-ch="email">✉ Email ${l.email ? `(${esc(l.email)})` : ""}</button><button type="button" class="mini-btn" id="tpl-manage-btn">⚙ Manage Templates</button></div><div class="sub small">Choose a situation / possibility below — message fills automatically, and you can edit it before sending:</div><div class="tpl-grid">${tpls
         .map(
           (t) =>
             `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}</button>`,
