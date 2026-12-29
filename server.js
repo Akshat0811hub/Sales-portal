@@ -2631,10 +2631,14 @@ const handler = async (req, res) => {
         auth: { user: smtpUser, pass: smtpPass },
       });
 
+      const brandLabel =
+        lead.service === "BGV" || smtpUser.includes("orbitverify")
+          ? "Orbit Verify"
+          : "OrbiTouch HR";
       let info;
       try {
         info = await transporter.sendMail({
-          from: `"${user.name} – OrbiTouch HR" <${smtpUser}>`,
+          from: `"${user.name} – ${brandLabel}" <${smtpUser}>`,
           to,
           subject,
           text: body,
