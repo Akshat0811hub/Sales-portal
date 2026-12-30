@@ -2660,12 +2660,27 @@ const handler = async (req, res) => {
       let info;
       if (isDraft) {
         try {
+          const escHtml = (s) =>
+            String(s || "")
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;");
+          const draftHtml =
+            htmlBody ||
+            `<div style="font-family:Arial,Helvetica,sans-serif;white-space:pre-wrap;line-height:1.5;">${escHtml(body)}</div>`;
           const compiler = nodemailer.createTransport({
             streamTransport: true,
             buffer: true,
             newline: "windows",
           });
-          const compiled = await compiler.sendMail(mailPayload);
+          const compiled = await compiler.sendMail({
+            from: mailPayload.from,
+            to,
+            subject,
+            html: draftHtml,
+            textEncoding: "base64",
+            ...(attachments.length ? { attachments } : {}),
+          });
           info = await appendImapDraft({
             smtpHost,
             user: smtpUser,
