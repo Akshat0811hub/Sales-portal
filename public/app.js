@@ -785,10 +785,45 @@ function stopNotifTimers() {
   pollInterval = null;
 }
 let focusSyncBound = false,
-  syncInFlight = false;
+  syncInFlight = false,
+  lastSyncAt = 0;
+function upsertLocalLead(lead) {
+  if (!lead?.id) return;
+  const idx = state.leads.findIndex((x) => x.id === lead.id);
+  if (idx >= 0) state.leads[idx] = lead;
+  else state.leads.unshift(lead);
+}
+function syncTableScrollbars() {
+  const top = $("#table-scroll-top");
+  const wrap = $("#tablewrap-main");
+  if (!top || !wrap) return;
+  const tbl = wrap.querySelector("table");
+  const spacer = top.querySelector(".table-scroll-spacer");
+  if (!tbl || !spacer) return;
+  const overflow = tbl.scrollWidth > wrap.clientWidth + 2;
+  top.hidden = !overflow;
+  if (!overflow) return;
+  spacer.style.width = tbl.scrollWidth + "px";
+  let lock = false;
+  top.onscroll = () => {
+    if (lock) return;
+    lock = true;
+    wrap.scrollLeft = top.scrollLeft;
+    lock = false;
+  };
+  wrap.onscroll = () => {
+    if (lock) return;
+    lock = true;
+    top.scrollLeft = wrap.scrollLeft;
+    lock = false;
+  };
+}
 async function silentWorkspaceSync() {
   if (!state.user || modal.open || syncInFlight) return;
+  const now = Date.now();
+  if (now - lastSyncAt < 15000) return;
   syncInFlight = true;
+  lastSyncAt = now;
   const epoch = sessionEpoch;
   const sig = (ws) =>
     (ws?.leads || []).map((l) => `${l.id}:${l.updatedAt}:${l.ownerId}`).join("|");
@@ -814,8 +849,9 @@ function ensureNotifTimers() {
       if (state.user) checkFollowUpAlerts(false);
     }, 15000);
   if (!pollInterval)
-    pollInterval = setInterval(silentWorkspaceSync, 20000);
+    pollInterval = setInterval(silentWorkspaceSync, 45000);
   if (!focusSyncBound) {
+    window.addEventListener("resize", syncTableScrollbars);
     focusSyncBound = true;
     window.addEventListener("focus", silentWorkspaceSync);
     document.addEventListener("visibilitychange", () => {
@@ -1341,6 +1377,7 @@ function refreshLeadList() {
     $("#lead-count-bar").innerHTML = leadCountHtml(list, forced, onlyWebsite);
   if ($("#bulk-bar-wrap")) $("#bulk-bar-wrap").innerHTML = bulkActionBar();
   if ($("#lead-table")) $("#lead-table").innerHTML = table(list);
+  syncTableScrollbars();
 }
 function leadsView(forced = "", onlyWebsite = false) {
   const list = filtered(forced, onlyWebsite);
@@ -1426,7 +1463,8 @@ function table(leads, compact = false) {
     pager = `<div class="pager"><span class="sub small">Showing ${start + 1}–${Math.min(start + PAGE_SIZE, leads.length)} of ${leads.length} leads (Page ${leadPage} / ${totalPages})</span><div class="actions pager-controls"><button type="button" class="mini-btn" data-lead-page="1" ${leadPage <= 1 ? "disabled" : ""} title="First page">«</button><button type="button" data-lead-page="${leadPage - 1}" ${leadPage <= 1 ? "disabled" : ""}>← Prev</button>${pageButtons}<button type="button" data-lead-page="${leadPage + 1}" ${leadPage >= totalPages ? "disabled" : ""}>Next →</button><button type="button" class="mini-btn" data-lead-page="${totalPages}" ${leadPage >= totalPages ? "disabled" : ""} title="Last page">»</button><span class="pager-jump"><input type="number" id="page-jump-input" class="page-jump-input" min="1" max="${totalPages}" value="${leadPage}" aria-label="Jump to page"><button type="button" class="mini-btn" data-action="jump-page" data-max-page="${totalPages}">Go</button></span></div></div>`;
   }
   const allPageSelected = !compact && pageLeads.length > 0 && pageLeads.every((l) => selectedLeadIds.has(l.id));
-  return `<div class="tablewrap"><table><thead><tr>${compact ? "" : `<th class="chk-col"><input type="checkbox" id="select-all-leads" ${allPageSelected ? "checked" : ""} aria-label="Select all on page"></th>`}<th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
+  const topScroll = compact ? "" : '<div class="table-scroll-top" id="table-scroll-top" hidden><div class="table-scroll-spacer"></div></div>';
+  return `${topScroll}<div class="tablewrap" ${compact ? "" : 'id="tablewrap-main"'}><table><thead><tr>${compact ? "" : `<th class="chk-col"><input type="checkbox" id="select-all-leads" ${allPageSelected ? "checked" : ""} aria-label="Select all on page"></th>`}<th>${esc(fieldLabel("name"))} / ${esc(fieldLabel("company"))}</th><th>${esc(fieldLabel("service"))}</th><th>${esc(fieldLabel("stage"))}</th>${admin ? `<th>${esc(fieldLabel("value"))}</th>` : ""}<th>${esc(fieldLabel("ownerId"))}</th><th>Created</th><th>Next follow-up</th><th>${esc(fieldLabel("priority"))}</th>${customCols.map((cf) => `<th>${esc(cf.label)}</th>`).join("")}<th>Actions</th></tr></thead><tbody>${pageLeads
     .map((l) => {
       const tel = telHref(l.phone);
       const wa = waHref(l.phone);
@@ -1661,11 +1699,11 @@ function bind() {
         el.disabled = true;
         const hours = Number(el.dataset.hours || 2);
         const nextFollowUp = new Date(Date.now() + hours * 3600000).toISOString();
-        await api("/leads/" + l.id, "PATCH", {
+        const res = await api("/leads/" + l.id, "PATCH", {
           followUpAt: nextFollowUp,
           updatedAt: l.updatedAt,
         });
-        await refresh();
+        if (res?.lead) { upsertLocalLead(res.lead); render(); } else await refresh();
         toast(`Follow-up rescheduled +${hours}h`);
       } else if (el.dataset.ownerChip !== undefined) {
         ownerFilter = el.dataset.ownerChip;
@@ -1676,13 +1714,13 @@ function bind() {
         const l = state.leads.find((x) => x.id === el.dataset.quickDone);
         if (!l) return;
         el.disabled = true;
-        await api("/leads/" + l.id + "/activities", "POST", {
+        const res = await api("/leads/" + l.id + "/activities", "POST", {
           type: "follow-up",
           text: "Follow-up completed",
           completeFollowUp: true,
           updatedAt: l.updatedAt,
         });
-        await refresh();
+        if (res?.lead) { upsertLocalLead(res.lead); render(); } else await refresh();
         toast("Follow-up marked complete");
       } else if (el.dataset.quickSnooze) {
         const l = state.leads.find((x) => x.id === el.dataset.quickSnooze);
@@ -1694,11 +1732,11 @@ function bind() {
             ? Date.parse(l.followUpAt)
             : Date.now();
         const nextFollowUp = new Date(baseTime + days * 86400000).toISOString();
-        await api("/leads/" + l.id, "PATCH", {
+        const res = await api("/leads/" + l.id, "PATCH", {
           followUpAt: nextFollowUp,
           updatedAt: l.updatedAt,
         });
-        await refresh();
+        if (res?.lead) { upsertLocalLead(res.lead); render(); } else await refresh();
         toast(`Follow-up rescheduled +${days}d`);
       } else if (el.dataset.editUser) openUser(el.dataset.editUser);
       else if (el.dataset.user) {
@@ -1847,11 +1885,14 @@ function bind() {
       if (el.isConnected) el.disabled = false;
     }
   };
+  let searchTimer = null;
   $("#search")?.addEventListener("input", (e) => {
     query = e.target.value;
     leadPage = 1;
-    refreshLeadList();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(refreshLeadList, 120);
   });
+  syncTableScrollbars();
   $("#service-filter")?.addEventListener("change", (e) => {
     serviceFilter = e.target.value;
     leadPage = 1;
@@ -1999,11 +2040,11 @@ function bind() {
       const l = state.leads.find((x) => x.id === id);
       if (!l || !nextStage || l.stage === nextStage) return;
       try {
-        await api("/leads/" + l.id, "PATCH", {
+        const res = await api("/leads/" + l.id, "PATCH", {
           stage: nextStage,
           updatedAt: l.updatedAt,
         });
-        await refresh();
+        if (res?.lead) { upsertLocalLead(res.lead); render(); } else await refresh();
         if (nextStage === "Won") openWonModal(l.id);
         else toast("Pipeline updated");
       } catch (err) {
@@ -2018,11 +2059,17 @@ function bind() {
       const nextStage = e.target.value;
       e.target.disabled = true;
       try {
-        await api("/leads/" + l.id, "PATCH", {
+        const res = await api("/leads/" + l.id, "PATCH", {
           stage: nextStage,
           updatedAt: l.updatedAt,
         });
-        await refresh();
+        if (res?.lead) {
+          upsertLocalLead(res.lead);
+          if (page === "Pipeline") render();
+          else refreshLeadList();
+        } else {
+          await refresh();
+        }
         if (nextStage === "Won") openWonModal(l.id);
         else toast("Pipeline updated");
       } catch (err) {

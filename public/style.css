@@ -1993,3 +1993,13 @@ button.pw-toggle:hover,
   background: #edf5ea;
   border: 1px solid #c5dbb9;
 }
+.table-scroll-top {
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 14px;
+  border-bottom: 1px solid var(--border, #e5e8df);
+  background: #fafbf7;
+}
+.table-scroll-spacer {
+  height: 1px;
+}

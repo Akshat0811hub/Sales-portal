@@ -2,6 +2,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const zlib = require("node:zlib");
 const QRCode = require("qrcode");
 const nodemailer = require("nodemailer");
 let webpushPromise = null;
@@ -1103,13 +1104,29 @@ async function clearAccountThrottle(email) {
 const handler = async (req, res) => {
   const method = req.method === "HEAD" ? "GET" : req.method;
   const reply = (status, data, headers = {}) => {
-    res.writeHead(status, {
+    const baseHeaders = {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       ...securityHeaders,
       ...headers,
-    });
-    res.end(req.method === "HEAD" ? undefined : JSON.stringify(data));
+    };
+    if (req.method === "HEAD") {
+      res.writeHead(status, baseHeaders);
+      return res.end();
+    }
+    const json = JSON.stringify(data);
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (json.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
+      const gz = zlib.gzipSync(json);
+      res.writeHead(status, {
+        ...baseHeaders,
+        "Content-Encoding": "gzip",
+        Vary: "Accept-Encoding",
+      });
+      return res.end(gz);
+    }
+    res.writeHead(status, baseHeaders);
+    res.end(json);
   };
   try {
     const u = new URL(req.url, "http://localhost");
