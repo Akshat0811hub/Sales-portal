@@ -3643,7 +3643,7 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
           (t) =>
             `<button type="button" class="mini-btn tpl-chip ${t.id === selectedTpl?.id ? "active" : ""}" data-pick-tpl="${esc(t.id)}">${esc(t.title)}</button>`,
         )
-        .join("")}</div><div id="tpl-smtp-bar" class="tpl-smtp-bar" ${activeChannel === "email" ? "" : "hidden"}>${state.user?.smtpConfigured ? `<span class="sub small">✓ Direct Send ready from <strong>${esc(state.user.smtpEmail)}</strong> (PDFs auto-attach)</span><button type="button" class="mini-btn" id="tpl-smtp-btn">⚙ Change SMTP</button>` : `<span class="sub small">Want 1-click send with PDFs auto-attached (no download)?</span><button type="button" class="mini-btn primary-mini" id="tpl-smtp-btn">⚙ Setup Direct Send (SMTP)</button>`}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><div class="formgrid"><label class="field">To (Email address) *<input type="email" id="tpl-to-email" value="${esc(l.email || "")}" placeholder="hr@company.com" ${activeChannel === "email" ? "required" : ""}></label><label class="field">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><p class="error" id="tpl-send-error" role="alert"></p><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="button" id="tpl-open-gmail-btn">Open Gmail</button><button type="submit" class="primary" id="tpl-direct-send-btn">✉ Send Email Now (with PDFs) →</button>`}</div></div></form></div>`,
+        .join("")}</div><div id="tpl-smtp-bar" class="tpl-smtp-bar" ${activeChannel === "email" ? "" : "hidden"}>${state.user?.smtpConfigured ? `<span class="sub small">✓ Direct Send ready from <strong>${esc(state.user.smtpEmail)}</strong> (PDFs auto-attach)</span><button type="button" class="mini-btn" id="tpl-smtp-btn">⚙ Change SMTP</button>` : `<span class="sub small">Want 1-click send with PDFs auto-attached (no download)?</span><button type="button" class="mini-btn primary-mini" id="tpl-smtp-btn">⚙ Setup Direct Send (SMTP)</button>`}</div><div id="tpl-rich-wrap" class="tpl-rich-wrap" hidden></div><div id="tpl-attach-wrap" class="tpl-attach-box" hidden></div><form id="tpl-send-form"><div id="tpl-subj-wrap" ${activeChannel === "email" ? "" : "hidden"}><div class="formgrid"><label class="field">To (Email address) *<input type="email" id="tpl-to-email" value="${esc(l.email || "")}" placeholder="hr@company.com" ${activeChannel === "email" ? "required" : ""}></label><label class="field">Email subject<input type="text" id="tpl-subject" value="${esc(fillTemplateVars(selectedTpl.subject || "Regarding {service} for {company}", l))}"></label></div></div><label class="field wide">Message (editable)<textarea id="tpl-message" rows="5" required>${esc(fillTemplateVars(selectedTpl.body, l))}</textarea></label><div class="tpl-save-row"><button type="button" class="mini-btn" id="tpl-save-custom">＋ Save this text as my template</button><button type="button" class="mini-btn" id="tpl-copy-plain">📋 Copy Message</button><span class="sub small">Placeholders: {name}, {company}, {service}, {sender}</span></div><p class="error" id="tpl-send-error" role="alert"></p><div class="modalfoot"><button type="button" id="tpl-back-lead">← Back to lead</button><div class="actions">${activeChannel === "whatsapp" ? `<button type="button" id="tpl-open-wa-app">Open App (wa.me)</button><button type="submit" class="primary">🌐 Open WhatsApp Web &amp; Log →</button>` : `<button type="button" id="tpl-draft-btn">📝 Save Gmail Draft (with PDFs)</button><button type="submit" class="primary" id="tpl-direct-send-btn">✉ Send Email Now (with PDFs) →</button>`}</div></div></form></div>`,
     );
     renderExtras();
     if ($("#tpl-smtp-btn"))
@@ -3723,6 +3723,62 @@ function openTemplatePicker(leadId, initialChannel = "whatsapp") {
       window.open(gmailUrl, "_blank", "noopener,noreferrer");
       return copiedRich;
     };
+    if ($("#tpl-draft-btn")) {
+      $("#tpl-draft-btn").onclick = async () => {
+        if ($("#tpl-send-error")) $("#tpl-send-error").textContent = "";
+        if (!state.user?.smtpConfigured) {
+          toast("1-time setup: enter your Email & Google App Password first");
+          openSmtpSetup(l.id, "email");
+          return;
+        }
+        const msg = ($("#tpl-message")?.value || "").trim();
+        const subj = ($("#tpl-subject")?.value || "").trim();
+        const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();
+        if (!toEmail) return toast("Enter recipient email address");
+        if (!msg) return toast("Message is empty");
+        const btn = $("#tpl-draft-btn");
+        btn.disabled = true;
+        btn.textContent = "Creating Gmail Draft…";
+        try {
+          const htmlBody = selectedTpl?.htmlBody
+            ? fillTemplateVars(selectedTpl.htmlBody, l)
+            : "";
+          const attachments = Array.isArray(selectedTpl?.attachments)
+            ? selectedTpl.attachments
+            : [];
+          const res = await api("/leads/" + l.id + "/draft-email", "POST", {
+            to: toEmail,
+            subject: subj,
+            body: msg,
+            htmlBody,
+            templateTitle: selectedTpl?.title || "Email",
+            attachments,
+          });
+          if (res?.lead) {
+            upsertLocalLead(res.lead);
+            refreshLeadList();
+          }
+          modal.close();
+          window.open(
+            "https://mail.google.com/mail/#drafts",
+            "_blank",
+            "noopener,noreferrer",
+          );
+          toast(
+            attachments.length
+              ? `Saved to Gmail Drafts with ${attachments.length} PDFs!`
+              : "Saved to Gmail Drafts!",
+          );
+        } catch (err) {
+          if ($("#tpl-send-error")) $("#tpl-send-error").textContent = err.message;
+          else toast(err.message);
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = "📝 Save Gmail Draft (with PDFs)";
+          }
+        }
+      };
+    }
     if ($("#tpl-open-gmail-btn")) {
       $("#tpl-open-gmail-btn").onclick = async () => {
         const toEmail = ($("#tpl-to-email")?.value || l.email || "").trim();

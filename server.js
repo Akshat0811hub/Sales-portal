@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const zlib = require("node:zlib");
 const QRCode = require("qrcode");
 const nodemailer = require("nodemailer");
+const { appendImapDraft } = require("./lib/imap-draft");
 let webpushPromise = null;
 async function getWebPush() {
   if (!webpushPromise) {
@@ -1072,6 +1073,7 @@ const apiRoutes = [
   [/^\/api\/leads\/[^/]+\/won$/, ["PATCH"]],
   [/^\/api\/leads\/[^/]+\/activities$/, ["POST"]],
   [/^\/api\/leads\/[^/]+\/send-email$/, ["POST"]],
+  [/^\/api\/leads\/[^/]+\/draft-email$/, ["POST"]],
   [/^\/api\/webhooks\/website$/, ["POST"]],
   [/^\/api\/website-config$/, ["PATCH"]],
   [/^\/api\/website-config\/rotate-secret$/, ["POST"]],
@@ -2596,7 +2598,8 @@ const handler = async (req, res) => {
       await persist(db);
       return reply(200, { ok: true, count, action, leads: updated });
     }
-    if (/^\/api\/leads\/[^/]+\/send-email$/.test(route) && req.method === "POST") {
+    if (/^\/api\/leads\/[^/]+\/(send-email|draft-email)$/.test(route) && req.method === "POST") {
+      const isDraft = route.endsWith("/draft-email");
       const id = route.split("/")[3];
       const lead = db.leads.find((l) => l.id === id);
       if (!lead || (user.role !== "admin" && lead.ownerId !== user.id))
@@ -2641,32 +2644,56 @@ const handler = async (req, res) => {
         }
       }
 
-      const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: smtpPort,
-        secure: smtpPort === 465,
-        auth: { user: smtpUser, pass: smtpPass },
-      });
-
       const brandLabel =
         lead.service === "BGV" || smtpUser.includes("orbitverify")
           ? "Orbit Verify"
           : "OrbiTouch HR";
+      const mailPayload = {
+        from: `"${user.name} – ${brandLabel}" <${smtpUser}>`,
+        to,
+        subject,
+        text: body,
+        ...(htmlBody ? { html: htmlBody } : {}),
+        ...(attachments.length ? { attachments } : {}),
+      };
+
       let info;
-      try {
-        info = await transporter.sendMail({
-          from: `"${user.name} – ${brandLabel}" <${smtpUser}>`,
-          to,
-          subject,
-          text: body,
-          ...(htmlBody ? { html: htmlBody } : {}),
-          ...(attachments.length ? { attachments } : {}),
+      if (isDraft) {
+        try {
+          const compiler = nodemailer.createTransport({
+            streamTransport: true,
+            buffer: true,
+            newline: "windows",
+          });
+          const compiled = await compiler.sendMail(mailPayload);
+          info = await appendImapDraft({
+            smtpHost,
+            user: smtpUser,
+            pass: smtpPass,
+            rawMessage: compiled.message,
+          });
+        } catch (err) {
+          fail(
+            400,
+            "Could not create Gmail Draft: " +
+              (err?.message || "Ensure IMAP is enabled in Gmail Settings → Forwarding and POP/IMAP."),
+          );
+        }
+      } else {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
+          auth: { user: smtpUser, pass: smtpPass },
         });
-      } catch (err) {
-        fail(
-          400,
-          "Could not send email: " + (err?.message || "Check SMTP host/App Password"),
-        );
+        try {
+          info = await transporter.sendMail(mailPayload);
+        } catch (err) {
+          fail(
+            400,
+            "Could not send email: " + (err?.message || "Check SMTP host/App Password"),
+          );
+        }
       }
 
       const at = stamp(lead.updatedAt);
@@ -2675,19 +2702,21 @@ const handler = async (req, res) => {
       lead.activities.unshift({
         id: crypto.randomUUID(),
         type: "email",
-        text: `Sent Email (${templateTitle} → ${to}${attachments.length ? `, ${attachments.length} PDFs attached` : ""})`,
+        text: `${isDraft ? "Saved Gmail Draft" : "Sent Email"} (${templateTitle} → ${to}${attachments.length ? `, ${attachments.length} PDFs attached` : ""})`,
         actor: user.name,
         time: at,
       });
       audit(
         db,
         user,
-        `Sent email to ${to} (${lead.name || lead.company || "lead"})`,
+        `${isDraft ? "Created Gmail draft for" : "Sent email to"} ${to} (${lead.name || lead.company || "lead"})`,
         id,
       );
       await persist(db);
       return reply(200, {
         ok: true,
+        drafted: isDraft,
+        draftsBox: info?.draftsBox || "",
         messageId: info?.messageId || "",
         lead: leadForUser(lead, user),
       });

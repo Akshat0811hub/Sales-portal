@@ -2097,6 +2097,13 @@ test("Wix website webhook receiver, multi-site tagging, secret rotation, and tes
     rec1Cookie,
   );
   assert.equal(noSmtpSend.status, 400);
+  const noSmtpDraft = await request(
+    `/leads/${smtpLead.data.lead.id}/draft-email`,
+    "POST",
+    { to: "client@company.in", subject: "Hi", body: "Hello" },
+    rec1Cookie,
+  );
+  assert.equal(noSmtpDraft.status, 400);
   const saveSmtp = await request(
     "/account/smtp",
     "POST",
